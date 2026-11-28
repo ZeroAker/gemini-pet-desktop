@@ -1,0 +1,292 @@
+/**
+ * Builds the data URL HTML for the Gemini Pet display settings window.
+ */
+function buildSettingsHtml(initialSettings, defaults) {
+  const safeInit = JSON.stringify(initialSettings);
+  const safeDefaults = JSON.stringify(defaults);
+
+  const html = `<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <title>Gemini 桌寵 · 顯示設定</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: transparent;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      color: #e6e8f0;
+      overflow: hidden;
+      user-select: none;
+    }
+    .card {
+      width: 100%;
+      height: 100%;
+      background: linear-gradient(180deg, #171b2e 0%, #101322 100%);
+      border: 1px solid #384166;
+      border-radius: 18px;
+      padding: 20px 22px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      -webkit-app-region: drag;
+      box-shadow: 0 14px 34px rgba(0, 0, 0, 0.55);
+    }
+    .no-drag { -webkit-app-region: no-drag; }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 14px;
+    }
+    h2 {
+      font-size: 16px;
+      font-weight: 700;
+      color: #fff;
+    }
+    .close-x {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      border: 1px solid #323952;
+      background: #202538;
+      color: #9aa3bd;
+      font-size: 14px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .close-x:hover { color: #fff; border-color: #6c5ce7; }
+    .section {
+      background: rgba(11, 14, 25, 0.65);
+      border: 1px solid #2b3352;
+      border-radius: 12px;
+      padding: 13px 14px;
+      margin-bottom: 12px;
+    }
+    .section-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 10px;
+    }
+    .section-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: #dfe4f5;
+    }
+    .value-badge {
+      font-size: 12px;
+      font-weight: 700;
+      color: #a99eff;
+      background: rgba(108, 92, 231, 0.16);
+      border: 1px solid rgba(108, 92, 231, 0.4);
+      border-radius: 999px;
+      padding: 2px 9px;
+    }
+    input[type="range"] {
+      width: 100%;
+      accent-color: #7c6ff7;
+      cursor: pointer;
+      margin-bottom: 10px;
+    }
+    .presets {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .preset-btn {
+      flex: 1;
+      min-width: 64px;
+      border-radius: 8px;
+      padding: 6px 8px;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      border: 1px solid #323952;
+      background: #1b2033;
+      color: #b7c0d9;
+      transition: all 0.15s ease;
+    }
+    .preset-btn:hover { border-color: #6c5ce7; color: #fff; }
+    .preset-btn.active {
+      background: #6c5ce7;
+      border-color: #7c6ff7;
+      color: #fff;
+    }
+    .footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 4px;
+    }
+    .btn {
+      border-radius: 10px;
+      padding: 8px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      border: 1px solid #323952;
+      background: #23283a;
+      color: #cfd5e6;
+    }
+    .btn:hover { border-color: #6c5ce7; color: #fff; }
+    .btn.danger {
+      border-color: #5b3340;
+      background: #2b1a22;
+      color: #ff9aa2;
+    }
+    .btn.danger:hover { border-color: #ff7675; color: #fff; }
+    .btn.primary {
+      background: #6c5ce7;
+      border-color: #6c5ce7;
+      color: #fff;
+    }
+    .btn.primary:hover { background: #7c6ff7; }
+    .status {
+      font-size: 11.5px;
+      color: #7ee787;
+      min-height: 16px;
+      margin-bottom: 6px;
+      text-align: right;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div>
+      <div class="header">
+        <h2>⚙️ 桌寵顯示設定</h2>
+        <button type="button" class="close-x no-drag" id="closeTopBtn" title="關閉">✕</button>
+      </div>
+
+      <div class="section no-drag">
+        <div class="section-top">
+          <span class="section-title">🐱 Avatar 大小比例</span>
+          <span class="value-badge" id="avatarVal">100%</span>
+        </div>
+        <input id="avatarRange" type="range" min="0.5" max="2.0" step="0.05" />
+        <div class="presets" id="avatarPresets">
+          <button type="button" class="preset-btn" data-val="0.75">75% 小</button>
+          <button type="button" class="preset-btn" data-val="1">100% 預設</button>
+          <button type="button" class="preset-btn" data-val="1.25">125% 大</button>
+          <button type="button" class="preset-btn" data-val="1.5">150% 特大</button>
+        </div>
+      </div>
+
+      <div class="section no-drag">
+        <div class="section-top">
+          <span class="section-title">💬 對話泡泡 (desktopChatBubble) 大小比例</span>
+          <span class="value-badge" id="bubbleVal">100%</span>
+        </div>
+        <input id="bubbleRange" type="range" min="0.6" max="1.8" step="0.05" />
+        <div class="presets" id="bubblePresets">
+          <button type="button" class="preset-btn" data-val="0.8">80% 精簡</button>
+          <button type="button" class="preset-btn" data-val="1">100% 預設</button>
+          <button type="button" class="preset-btn" data-val="1.2">120% 寬敞</button>
+          <button type="button" class="preset-btn" data-val="1.4">140% 大型</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="no-drag">
+      <div class="status" id="statusMsg"></div>
+      <div class="footer">
+        <button type="button" class="btn danger" id="resetBtn">↺ 重設設定</button>
+        <button type="button" class="btn primary" id="doneBtn">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const DEFAULTS = ${safeDefaults};
+    let current = ${safeInit};
+
+    const avatarRange = document.getElementById('avatarRange');
+    const avatarVal = document.getElementById('avatarVal');
+    const avatarPresetBtns = Array.from(document.querySelectorAll('#avatarPresets .preset-btn'));
+
+    const bubbleRange = document.getElementById('bubbleRange');
+    const bubbleVal = document.getElementById('bubbleVal');
+    const bubblePresetBtns = Array.from(document.querySelectorAll('#bubblePresets .preset-btn'));
+
+    const statusMsg = document.getElementById('statusMsg');
+    const resetBtn = document.getElementById('resetBtn');
+    const doneBtn = document.getElementById('doneBtn');
+    const closeTopBtn = document.getElementById('closeTopBtn');
+
+    let statusTimer = null;
+    function flashStatus(text) {
+      statusMsg.textContent = text;
+      if (statusTimer) clearTimeout(statusTimer);
+      statusTimer = setTimeout(() => { statusMsg.textContent = ''; }, 1800);
+    }
+
+    function syncControl(rangeEl, badgeEl, buttons, val) {
+      const num = Number(val);
+      rangeEl.value = String(num);
+      badgeEl.textContent = Math.round(num * 100) + '%';
+      buttons.forEach((btn) => {
+        const bVal = Number(btn.getAttribute('data-val'));
+        btn.classList.toggle('active', Math.abs(bVal - num) < 0.001);
+      });
+    }
+
+    function render() {
+      syncControl(avatarRange, avatarVal, avatarPresetBtns, current.avatarScale);
+      syncControl(bubbleRange, bubbleVal, bubblePresetBtns, current.bubbleScale);
+    }
+
+    async function persist(next, msg) {
+      current = await window.electronPet.saveSettings(next);
+      render();
+      if (msg) flashStatus(msg);
+    }
+
+    avatarRange.addEventListener('input', () => {
+      current.avatarScale = Number(avatarRange.value);
+      render();
+      window.electronPet.saveSettings(current);
+    });
+
+    bubbleRange.addEventListener('input', () => {
+      current.bubbleScale = Number(bubbleRange.value);
+      render();
+      window.electronPet.saveSettings(current);
+    });
+
+    avatarPresetBtns.forEach((btn) => {
+      btn.onclick = () => {
+        current.avatarScale = Number(btn.getAttribute('data-val'));
+        persist(current, '已套用 Avatar 比例');
+      };
+    });
+
+    bubblePresetBtns.forEach((btn) => {
+      btn.onclick = () => {
+        current.bubbleScale = Number(btn.getAttribute('data-val'));
+        persist(current, '已套用對話泡泡比例');
+      };
+    });
+
+    resetBtn.onclick = async () => {
+      current = await window.electronPet.resetSettings();
+      render();
+      flashStatus('已重設為預設比例 (100%)');
+    };
+
+    doneBtn.onclick = () => window.close();
+    closeTopBtn.onclick = () => window.close();
+
+    render();
+  </script>
+</body>
+</html>`;
+  return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
+}
+
+module.exports = { buildSettingsHtml };
