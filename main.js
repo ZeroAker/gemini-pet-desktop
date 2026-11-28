@@ -2,6 +2,7 @@ const { app, BrowserWindow, ipcMain, Menu, screen, Tray, nativeImage } = require
 const fs = require('node:fs');
 const path = require('node:path');
 const { buildSettingsHtml } = require('./settings-ui');
+const { createWhatsAppService } = require('./whatsapp-service');
 
 const PET_WIDTH = 580;
 const PET_HEIGHT = 730;
@@ -20,6 +21,7 @@ let tray = null;
 let isExpandedState = false;
 let isSetupMode = false;
 let isQuitting = false;
+let waService = null;
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
@@ -275,12 +277,25 @@ function buildSetupHtml(currentUrl = '') {
   return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
 }
 
+function ensurePetOnTop(win = mainWindow, shouldMoveTop = false) {
+  if (!win || win.isDestroyed()) return;
+  try {
+    win.setAlwaysOnTop(true, 'screen-saver');
+    if (shouldMoveTop && win.isVisible() && typeof win.moveTop === 'function') {
+      win.moveTop();
+    }
+  } catch {
+    // ignore window layering error
+  }
+}
+
 function applyWindowBounds(win, bounds) {
   if (!win || win.isDestroyed()) return;
   win.setResizable(true);
   win.setMinimumSize(bounds.width, bounds.height);
   win.setBounds(bounds, false);
   win.setResizable(false);
+  ensurePetOnTop(win, true);
 }
 
 function getAppIconPath() {
@@ -611,8 +626,21 @@ function createPetWindow() {
     },
   });
 
-  mainWindow.setAlwaysOnTop(true, 'floating');
-  mainWindow.on('show', updateTrayMenu);
+  mainWindow.setAlwaysOnTop(true, 'screen-saver');
+  mainWindow.on('show', () => {
+    ensurePetOnTop(mainWindow, true);
+    updateTrayMenu();
+  });
+  mainWindow.on('blur', () => {
+    if (!isSetupMode) {
+      ensurePetOnTop(mainWindow, false);
+    }
+  });
+  mainWindow.on('always-on-top-changed', (_event, isAlwaysOnTop) => {
+    if (!isAlwaysOnTop && !isSetupMode) {
+      ensurePetOnTop(mainWindow, true);
+    }
+  });
   mainWindow.on('hide', updateTrayMenu);
   mainWindow.on('close', (event) => {
     if (!isQuitting && !isSetupMode) {
@@ -624,6 +652,9 @@ function createPetWindow() {
   mainWindow.webContents.on('did-finish-load', () => {
     if (!isSetupMode) {
       applyDisplaySettingsToPetWindow(mainWindow, loadSavedSettings());
+      if (waService) {
+        mainWindow.webContents.send('wa:status', waService.getStatus());
+      }
     }
   });
 
@@ -644,6 +675,7 @@ function createPetWindow() {
 ipcMain.on('pet:set-expanded', (_event, expanded) => {
   if (!mainWindow || mainWindow.isDestroyed() || isSetupMode) return;
   isExpandedState = Boolean(expanded);
+  ensurePetOnTop(mainWindow, true);
   updateTrayMenu();
 });
 
@@ -654,6 +686,12 @@ ipcMain.on('pet:set-ignore-mouse', (_event, ignore) => {
   } else {
     mainWindow.setIgnoreMouseEvents(false);
   }
+  ensurePetOnTop(mainWindow, false);
+});
+
+ipcMain.on('pet:ensure-on-top', () => {
+  if (!mainWindow || mainWindow.isDestroyed() || isSetupMode) return;
+  ensurePetOnTop(mainWindow, true);
 });
 
 ipcMain.on('pet:move-by', (_event, delta) => {
@@ -699,8 +737,26 @@ ipcMain.on('pet:open-settings', () => {
   openSettingsWindow();
 });
 
+ipcMain.handle('wa:connect', () => {
+  if (!waService) return { status: 'disconnected' };
+  return waService.connect();
+});
+
+ipcMain.handle('wa:disconnect', () => {
+  if (!waService) return { status: 'disconnected' };
+  return waService.disconnect();
+});
+
+ipcMain.handle('wa:get-status', () => {
+  if (!waService) return { status: 'disconnected' };
+  return waService.getStatus();
+});
+
 app.on('before-quit', () => {
   isQuitting = true;
+  if (waService) {
+    waService.stop();
+  }
 });
 
 app.on('window-all-closed', () => {
@@ -711,8 +767,22 @@ app.on('window-all-closed', () => {
 
 app.whenReady().then(() => {
   if (!gotSingleInstanceLock) return;
+  waService = createWhatsAppService({
+    userDataDir: app.getPath('userData'),
+    onStatus: (statusPayload) => {
+      if (mainWindow && !mainWindow.isDestroyed() && !isSetupMode) {
+        mainWindow.webContents.send('wa:status', statusPayload);
+      }
+    },
+    onAlert: (alertPayload) => {
+      if (mainWindow && !mainWindow.isDestroyed() && !isSetupMode) {
+        mainWindow.webContents.send('wa:alert', alertPayload);
+      }
+    },
+  });
   createTray();
   createPetWindow();
+  waService.autoConnectIfLinked();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {

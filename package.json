@@ -20,6 +20,7 @@
       "main.js",
       "preload.js",
       "settings-ui.js",
+      "whatsapp-service.js",
       "package.json",
       "assets/**/*"
     ],
@@ -48,5 +49,9 @@
   },
   "allowScripts": {
     "electron@33.4.11": true
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "^7.0.0-rc14",
+    "qrcode": "^1.5.4"
   }
 }
