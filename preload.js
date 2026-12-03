@@ -1,12 +1,23 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+function subscribeChannel(channel, cb) {
+  if (typeof cb !== 'function') return () => {};
+  const handler = (_event, payload) => cb(payload);
+  ipcRenderer.on(channel, handler);
+  return () => ipcRenderer.removeListener(channel, handler);
+}
+
 contextBridge.exposeInMainWorld('electronPet', {
   isElectron: true,
   setExpanded: (expanded) => ipcRenderer.send('pet:set-expanded', Boolean(expanded)),
   setIgnoreMouseEvents: (ignore) => ipcRenderer.send('pet:set-ignore-mouse', Boolean(ignore)),
   ensureOnTop: () => ipcRenderer.send('pet:ensure-on-top'),
   moveWindowBy: (dx, dy) => ipcRenderer.send('pet:move-by', { dx: Math.round(dx), dy: Math.round(dy) }),
-  saveServerUrl: (url) => ipcRenderer.invoke('pet:save-server-url', String(url || '')),
+  setWindowLayer: (layer) => ipcRenderer.send('pet:set-window-layer', layer === 'normal' ? 'normal' : 'top'),
+  setAlwaysOnTop: (isTop, level) =>
+    ipcRenderer.send('pet:set-window-layer', isTop ? 'top' : 'normal', typeof level === 'string' ? level : undefined),
+  openExternal: (url) => ipcRenderer.send('pet:open-external', String(url || '')),
+  saveServerUrl: (payload) => ipcRenderer.invoke('pet:save-server-url', payload),
   openUrlSetup: () => ipcRenderer.send('pet:open-url-setup'),
   getSettings: () => ipcRenderer.invoke('pet:get-settings'),
   saveSettings: (settings) => ipcRenderer.invoke('pet:save-settings', settings),
@@ -15,16 +26,19 @@ contextBridge.exposeInMainWorld('electronPet', {
   waConnect: () => ipcRenderer.invoke('wa:connect'),
   waDisconnect: () => ipcRenderer.invoke('wa:disconnect'),
   waGetStatus: () => ipcRenderer.invoke('wa:get-status'),
-  onWaStatus: (cb) => {
-    if (typeof cb !== 'function') return () => {};
-    const handler = (_event, payload) => cb(payload);
-    ipcRenderer.on('wa:status', handler);
-    return () => ipcRenderer.removeListener('wa:status', handler);
-  },
-  onWaAlert: (cb) => {
-    if (typeof cb !== 'function') return () => {};
-    const handler = (_event, alert) => cb(alert);
-    ipcRenderer.on('wa:alert', handler);
-    return () => ipcRenderer.removeListener('wa:alert', handler);
-  },
+  onWaStatus: (cb) => subscribeChannel('wa:status', cb),
+  onWaAlert: (cb) => subscribeChannel('wa:alert', cb),
+  onTogglePanel: (cb) => subscribeChannel('pet:toggle-panel', cb),
+  onDisplaySettings: (cb) => subscribeChannel('pet:display-settings', cb),
+  captureScreenContext: (opts) => ipcRenderer.invoke('vision:capture-context', opts || {}),
+  checkVisionStatus: () => ipcRenderer.invoke('vision:check-status'),
+  getVisionConfig: () => ipcRenderer.invoke('vision:get-config'),
+  saveVisionConfig: (cfg) => ipcRenderer.invoke('vision:save-config', cfg),
+  testProactiveVision: () => ipcRenderer.invoke('vision:test-proactive'),
+  onProactiveVisionCandidate: (cb) => subscribeChannel('vision:proactive-candidate', cb),
+  onVisionConfigUpdated: (cb) => subscribeChannel('vision:config-updated', cb),
+  executeDesktopActions: (actions) => ipcRenderer.invoke('actions:execute', actions),
+  getActionsConfig: () => ipcRenderer.invoke('actions:get-config'),
+  saveActionsConfig: (cfg) => ipcRenderer.invoke('actions:save-config', cfg),
+  onActionProgress: (cb) => subscribeChannel('actions:progress', cb),
 });

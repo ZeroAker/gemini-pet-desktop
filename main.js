@@ -1,13 +1,15 @@
-const { app, BrowserWindow, ipcMain, Menu, screen, Tray, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, powerMonitor, screen, shell, Tray, nativeImage } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { buildSettingsHtml } = require('./settings-ui');
 const { createWhatsAppService } = require('./whatsapp-service');
+const { createScreenVisionService } = require('./screen-vision-service');
+const { createLocalActionsService } = require('./local-actions-service');
 
 const PET_WIDTH = 580;
 const PET_HEIGHT = 730;
-const SETUP_WIDTH = 420;
-const SETUP_HEIGHT = 320;
+const SETUP_WIDTH = 440;
+const SETUP_HEIGHT = 420;
 const SETTINGS_WIDTH = 440;
 const SETTINGS_HEIGHT = 430;
 const DEFAULT_SETTINGS = Object.freeze({
@@ -22,6 +24,15 @@ let isExpandedState = false;
 let isSetupMode = false;
 let isQuitting = false;
 let waService = null;
+let visionService = null;
+let actionsService = null;
+let saveBoundsTimer = null;
+let proactiveWatchTimer = null;
+let isProactiveTickRunning = false;
+let lastProactiveEvalAt = 0;
+let lastProactiveWinKey = '';
+let lastObservedWinKey = '';
+let lastWinChangedAt = Date.now();
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
@@ -36,13 +47,103 @@ function getConfigFilePath() {
   return path.join(app.getPath('userData'), 'pet-desktop-config.json');
 }
 
+function isSafeHttpUrl(raw) {
+  try {
+    const parsed = new URL(String(raw || ''));
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 function normalizeDesktopUrl(raw) {
   const trimmed = String(raw || '').trim();
   if (!trimmed) return '';
   const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
   const parsed = new URL(withProto);
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('僅支援 http:// 或 https:// 網址');
+  }
   parsed.searchParams.set('mode', 'desktop');
   return parsed.toString();
+}
+
+function normalizeWindowLayer(layer) {
+  return String(layer || '').toLowerCase().trim() === 'normal' ? 'normal' : 'top';
+}
+
+function loadSavedWindowLayer() {
+  const data = readConfigFile();
+  return normalizeWindowLayer(data.windowLayer);
+}
+
+function saveWindowLayerToDisk(layer) {
+  const normalized = normalizeWindowLayer(layer);
+  writeConfigFile({ windowLayer: normalized });
+  return normalized;
+}
+
+function loadSavedWindowPosition() {
+  const data = readConfigFile();
+  const pos = data && data.windowPosition;
+  if (!pos || typeof pos !== 'object') return null;
+  const x = Number(pos.x);
+  const y = Number(pos.y);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  return { x: Math.round(x), y: Math.round(y) };
+}
+
+function clampPositionToWorkArea(x, y, width, height) {
+  const display = screen.getDisplayMatching({ x, y, width, height });
+  const workArea = display ? display.workArea : screen.getPrimaryDisplay().workArea;
+  const maxX = Math.max(workArea.x, workArea.x + workArea.width - width);
+  const maxY = Math.max(workArea.y, workArea.y + workArea.height - height);
+  return {
+    x: Math.min(maxX, Math.max(workArea.x, Math.round(x))),
+    y: Math.min(maxY, Math.max(workArea.y, Math.round(y))),
+  };
+}
+
+function scheduleSaveWindowBounds(win = mainWindow) {
+  if (!win || win.isDestroyed() || isSetupMode) return;
+  if (saveBoundsTimer) clearTimeout(saveBoundsTimer);
+  saveBoundsTimer = setTimeout(() => {
+    saveBoundsTimer = null;
+    if (!win || win.isDestroyed() || isSetupMode) return;
+    const bounds = win.getBounds();
+    writeConfigFile({ windowPosition: { x: bounds.x, y: bounds.y } });
+  }, 300);
+}
+
+function isSameServerOrigin(targetUrl, serverUrl) {
+  if (!targetUrl || !serverUrl) return false;
+  try {
+    return new URL(targetUrl).origin === new URL(serverUrl).origin;
+  } catch {
+    return false;
+  }
+}
+
+function assertTrustedIpcSender(event, options = {}) {
+  const { allowSetup = false, allowSettings = false } = options;
+  const sender = event && event.sender;
+  const frameUrl = (event && event.senderFrame && event.senderFrame.url) || (sender && sender.getURL && sender.getURL()) || '';
+
+  if (allowSettings && settingsWindow && !settingsWindow.isDestroyed() && sender === settingsWindow.webContents) {
+    return frameUrl.startsWith('data:text/html');
+  }
+
+  if (!mainWindow || mainWindow.isDestroyed() || sender !== mainWindow.webContents) {
+    return false;
+  }
+
+  if (allowSetup && isSetupMode && frameUrl.startsWith('data:text/html')) {
+    return true;
+  }
+
+  const savedUrl = loadSavedServerUrl();
+  if (!savedUrl) return false;
+  return isSameServerOrigin(frameUrl, savedUrl);
 }
 
 function readConfigFile() {
@@ -126,8 +227,26 @@ function saveServerUrlToDisk(rawUrl) {
   return normalized;
 }
 
-function buildSetupHtml(currentUrl = '') {
+function loadSavedDesktopSecret() {
+  if (process.env.DESKTOP_IPC_SECRET && process.env.DESKTOP_IPC_SECRET.trim()) {
+    return process.env.DESKTOP_IPC_SECRET.trim();
+  }
+  const data = readConfigFile();
+  return typeof data.desktopIpcSecret === 'string' ? data.desktopIpcSecret.trim() : '';
+}
+
+function saveDesktopSecretToDisk(rawSecret) {
+  const trimmed = String(rawSecret || '').trim();
+  if (!trimmed) {
+    throw new Error('請輸入 DESKTOP_IPC_SECRET');
+  }
+  writeConfigFile({ desktopIpcSecret: trimmed });
+  return trimmed;
+}
+
+function buildSetupHtml(currentUrl = '', hasSavedSecret = false) {
   const displayUrl = currentUrl ? currentUrl.replace(/[?&]mode=desktop\b/i, '').replace(/\?$/, '') : '';
+  const secretHint = hasSavedSecret ? '已儲存本機 Secret（留空保持不變）' : '請填入與 Cloudflare DESKTOP_IPC_SECRET 相同的密碼';
   const html = `<!DOCTYPE html>
 <html lang="zh-Hant">
 <head>
@@ -236,6 +355,10 @@ function buildSetupHtml(currentUrl = '') {
       <div class="field-wrap no-drag">
         <label for="urlInput">Cloudflare Workers 網址</label>
         <input id="urlInput" type="url" placeholder="https://gemini-pet-bff.你的子網域.workers.dev" value="${displayUrl.replace(/"/g, '&quot;')}" autofocus />
+      </div>
+      <div class="field-wrap no-drag">
+        <label for="secretInput">DESKTOP_IPC_SECRET（桌面端專屬驗證碼）</label>
+        <input id="secretInput" type="password" placeholder="${secretHint.replace(/"/g, '&quot;')}" />
         <div class="err" id="errMsg"></div>
       </div>
     </div>
@@ -246,28 +369,38 @@ function buildSetupHtml(currentUrl = '') {
   </div>
   <script>
     const input = document.getElementById('urlInput');
+    const secretInput = document.getElementById('secretInput');
     const errEl = document.getElementById('errMsg');
     const saveBtn = document.getElementById('saveBtn');
     const quitBtn = document.getElementById('quitBtn');
+    const hasSavedSecret = ${hasSavedSecret ? 'true' : 'false'};
 
     async function submitUrl() {
       const val = input.value.trim();
+      const secretVal = secretInput.value.trim();
       if (!val) {
         errEl.textContent = '請填入 Cloudflare Workers 網址';
+        return;
+      }
+      if (!secretVal && !hasSavedSecret) {
+        errEl.textContent = '請填入 DESKTOP_IPC_SECRET（需與 Cloudflare 設定相同）';
         return;
       }
       saveBtn.disabled = true;
       errEl.textContent = '';
       try {
-        await window.electronPet.saveServerUrl(val);
+        await window.electronPet.saveServerUrl({ url: val, desktopSecret: secretVal });
       } catch (e) {
-        errEl.textContent = (e && e.message) ? e.message : '網址格式無效，請重新確認';
+        errEl.textContent = (e && e.message) ? e.message : '設定格式無效，請重新確認';
         saveBtn.disabled = false;
       }
     }
 
     saveBtn.onclick = submitUrl;
     input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') submitUrl();
+    });
+    secretInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') submitUrl();
     });
     quitBtn.onclick = () => window.close();
@@ -280,9 +413,14 @@ function buildSetupHtml(currentUrl = '') {
 function ensurePetOnTop(win = mainWindow, shouldMoveTop = false) {
   if (!win || win.isDestroyed()) return;
   try {
-    win.setAlwaysOnTop(true, 'screen-saver');
-    if (shouldMoveTop && win.isVisible() && typeof win.moveTop === 'function') {
-      win.moveTop();
+    const isTop = loadSavedWindowLayer() === 'top';
+    if (isTop) {
+      win.setAlwaysOnTop(true, 'screen-saver');
+      if (shouldMoveTop && win.isVisible() && typeof win.moveTop === 'function') {
+        win.moveTop();
+      }
+    } else {
+      win.setAlwaysOnTop(false);
     }
   } catch {
     // ignore window layering error
@@ -347,10 +485,8 @@ function buildPetMenu() {
       enabled: !isSetupMode,
       click: () => {
         showPetWindow();
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents
-            .executeJavaScript('window.togglePetChatPanel && window.togglePetChatPanel();')
-            .catch(() => {});
+        if (mainWindow && !mainWindow.isDestroyed() && !isSetupMode) {
+          mainWindow.webContents.send('pet:toggle-panel');
         }
       },
     },
@@ -359,7 +495,25 @@ function buildPetMenu() {
       click: () => openSettingsWindow(),
     },
     {
-      label: '🔗 更換 Cloudflare 連線網址...',
+      label: '👁️ 主動畫面陪伴',
+      type: 'checkbox',
+      checked: Boolean(visionService && visionService.getVisionConfig().proactiveEnabled),
+      enabled: !isSetupMode && Boolean(visionService),
+      click: (menuItem) => {
+        if (!visionService) return;
+        const curr = visionService.getVisionConfig();
+        const nextCfg = visionService.updateVisionConfig({
+          ...curr,
+          proactiveEnabled: Boolean(menuItem.checked),
+        });
+        if (mainWindow && !mainWindow.isDestroyed() && !isSetupMode) {
+          mainWindow.webContents.send('vision:config-updated', nextCfg);
+        }
+        updateTrayMenu();
+      },
+    },
+    {
+      label: '🔗 更換 Cloudflare 網址 / Desktop Secret...',
       click: () => {
         showPetWindow();
         enterSetupMode(mainWindow);
@@ -406,13 +560,14 @@ function enterSetupMode(win) {
   isSetupMode = true;
   isExpandedState = false;
   const currentUrl = loadSavedServerUrl();
+  const hasSavedSecret = Boolean(loadSavedDesktopSecret());
   win.setIgnoreMouseEvents(false);
   win.setResizable(true);
   win.setMinimumSize(SETUP_WIDTH, SETUP_HEIGHT);
   win.setSize(SETUP_WIDTH, SETUP_HEIGHT);
   win.center();
   win.setResizable(false);
-  win.loadURL(buildSetupHtml(currentUrl));
+  win.loadURL(buildSetupHtml(currentUrl, hasSavedSecret));
   updateTrayMenu();
 }
 
@@ -425,126 +580,20 @@ function applyDisplaySettingsToPetWindow(win, settings = loadSavedSettings()) {
   const bounds = win.getBounds();
   const right = bounds.x + bounds.width;
   const bottom = bounds.y + bounds.height;
-  const workArea = screen.getDisplayMatching(bounds).workArea;
-  const newX = Math.max(workArea.x, Math.round(right - targetWidth));
-  const newY = Math.max(workArea.y, Math.round(bottom - targetHeight));
+  const clamped = clampPositionToWorkArea(right - targetWidth, bottom - targetHeight, targetWidth, targetHeight);
 
   applyWindowBounds(win, {
-    x: newX,
-    y: newY,
+    x: clamped.x,
+    y: clamped.y,
     width: targetWidth,
     height: targetHeight,
   });
+  scheduleSaveWindowBounds(win);
 
-  const payload = JSON.stringify(safe);
-  win.webContents
-    .executeJavaScript(`(() => {
-      const s = ${payload};
-      const avatarScale = Number(s.avatarScale) || 1;
-      const bubbleScale = Number(s.bubbleScale) || 1;
-      const root = document.documentElement;
-
-      root.style.setProperty('--pet-avatar-scale', String(avatarScale));
-      root.style.setProperty('--desktop-chat-bubble-scale', String(bubbleScale));
-
-      let styleEl = document.getElementById('electron-pet-custom-scale');
-      if (!styleEl) {
-        styleEl = document.createElement('style');
-        styleEl.id = 'electron-pet-custom-scale';
-        document.head.appendChild(styleEl);
-      }
-
-      const stageWidth = Math.round(180 * avatarScale);
-      const stageHeight = Math.round(200 * avatarScale);
-      const bubbleRight = Math.max(10, Math.round(10 + stageWidth - 15));
-
-      styleEl.textContent = \`
-        :root {
-          --pet-avatar-scale: \${avatarScale};
-          --desktop-chat-bubble-scale: \${bubbleScale};
-        }
-
-        /* 1. Desktop Standee Avatar (桌寵立繪舞台) */
-        #petStage,
-        body.mode-desktop #petStage,
-        .pet-stage {
-          width: \${stageWidth}px !important;
-          height: \${stageHeight}px !important;
-          min-width: \${stageWidth}px !important;
-          min-height: \${stageHeight}px !important;
-          max-width: \${stageWidth}px !important;
-          max-height: \${stageHeight}px !important;
-          right: 10px !important;
-          bottom: 10px !important;
-          transform-origin: center bottom !important;
-        }
-
-        #petStageAvatarWrap,
-        .pet-stage-avatar-wrap {
-          width: 100% !important;
-          height: 100% !important;
-          max-width: 100% !important;
-          max-height: 100% !important;
-          display: flex !important;
-          align-items: center !important;
-          justify-content: center !important;
-        }
-
-        #petAvatarImg,
-        .pet-avatar-img {
-          width: 100% !important;
-          height: 100% !important;
-          max-width: 100% !important;
-          max-height: 100% !important;
-          object-fit: contain !important;
-        }
-
-        /* 2. Chat Bubble Header Avatar (對話框頭像 / Emoji) */
-        body.mode-desktop .desktop-chat-bubble .avatar,
-        .pet-info .avatar,
-        #petEmoji {
-          width: calc(34px * \${avatarScale}) !important;
-          height: calc(34px * \${avatarScale}) !important;
-          font-size: calc(18px * \${avatarScale}) !important;
-        }
-
-        /* 3. Desktop Chat Bubble (對話泡泡整體縮放與相對立繪定位) */
-        #desktopChatBubble,
-        .desktop-chat-bubble,
-        [data-desktop-chat-bubble] {
-          zoom: \${bubbleScale} !important;
-          right: calc(\${bubbleRight}px / \${bubbleScale}) !important;
-          transform-origin: bottom right !important;
-        }
-      \`;
-
-      // 直接對現有 DOM 元素附加 inline style 與屬性，確保即刻生效不被覆蓋
-      const petStage = document.getElementById('petStage');
-      if (petStage) {
-        petStage.style.setProperty('width', stageWidth + 'px', 'important');
-        petStage.style.setProperty('height', stageHeight + 'px', 'important');
-        petStage.style.setProperty('min-width', stageWidth + 'px', 'important');
-        petStage.style.setProperty('min-height', stageHeight + 'px', 'important');
-        petStage.style.setProperty('max-width', stageWidth + 'px', 'important');
-        petStage.style.setProperty('max-height', stageHeight + 'px', 'important');
-      }
-
-      const petAvatarImg = document.getElementById('petAvatarImg');
-      if (petAvatarImg) {
-        petAvatarImg.style.setProperty('width', '100%', 'important');
-        petAvatarImg.style.setProperty('height', '100%', 'important');
-        petAvatarImg.style.setProperty('object-fit', 'contain', 'important');
-      }
-
-      const desktopChatBubble = document.getElementById('desktopChatBubble');
-      if (desktopChatBubble) {
-        desktopChatBubble.style.setProperty('zoom', String(bubbleScale), 'important');
-        desktopChatBubble.style.setProperty('right', (bubbleRight / bubbleScale) + 'px', 'important');
-      }
-
-      window.dispatchEvent(new CustomEvent('electron-pet-settings', { detail: s }));
-    })();`)
-    .catch(() => {});
+  win.webContents.send('pet:display-settings', {
+    ...safe,
+    windowLayer: loadSavedWindowLayer(),
+  });
 }
 
 function openSettingsWindow() {
@@ -588,14 +637,20 @@ function launchPetDesktopUrl(win, targetUrl) {
   const scaleFactor = Math.max(1, savedSettings.avatarScale, savedSettings.bubbleScale);
   const initWidth = Math.round(PET_WIDTH * scaleFactor);
   const initHeight = Math.round(PET_HEIGHT * scaleFactor);
-  const primaryDisplay = screen.getPrimaryDisplay();
-  const workArea = primaryDisplay.workArea;
-  const startX = Math.round(workArea.x + workArea.width - initWidth - 32);
-  const startY = Math.round(workArea.y + workArea.height - initHeight - 32);
+  const savedPos = loadSavedWindowPosition();
+  const primaryWorkArea = screen.getPrimaryDisplay().workArea;
+  const fallbackX = Math.round(primaryWorkArea.x + primaryWorkArea.width - initWidth - 32);
+  const fallbackY = Math.round(primaryWorkArea.y + primaryWorkArea.height - initHeight - 32);
+  const clamped = clampPositionToWorkArea(
+    savedPos ? savedPos.x : fallbackX,
+    savedPos ? savedPos.y : fallbackY,
+    initWidth,
+    initHeight
+  );
 
   applyWindowBounds(win, {
-    x: startX,
-    y: startY,
+    x: clamped.x,
+    y: clamped.y,
     width: initWidth,
     height: initHeight,
   });
@@ -605,6 +660,7 @@ function launchPetDesktopUrl(win, targetUrl) {
 }
 
 function createPetWindow() {
+  const initialLayerTop = loadSavedWindowLayer() === 'top';
   mainWindow = new BrowserWindow({
     width: PET_WIDTH,
     height: PET_HEIGHT,
@@ -612,7 +668,7 @@ function createPetWindow() {
     minHeight: PET_HEIGHT,
     transparent: true,
     frame: false,
-    alwaysOnTop: true,
+    alwaysOnTop: initialLayerTop,
     hasShadow: false,
     resizable: false,
     maximizable: false,
@@ -626,7 +682,7 @@ function createPetWindow() {
     },
   });
 
-  mainWindow.setAlwaysOnTop(true, 'screen-saver');
+  ensurePetOnTop(mainWindow, initialLayerTop);
   mainWindow.on('show', () => {
     ensurePetOnTop(mainWindow, true);
     updateTrayMenu();
@@ -637,7 +693,7 @@ function createPetWindow() {
     }
   });
   mainWindow.on('always-on-top-changed', (_event, isAlwaysOnTop) => {
-    if (!isAlwaysOnTop && !isSetupMode) {
+    if (!isAlwaysOnTop && !isSetupMode && loadSavedWindowLayer() === 'top') {
       ensurePetOnTop(mainWindow, true);
     }
   });
@@ -646,6 +702,27 @@ function createPetWindow() {
     if (!isQuitting && !isSetupMode) {
       event.preventDefault();
       hidePetWindow();
+    }
+  });
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (isSafeHttpUrl(url)) {
+      shell.openExternal(url).catch(() => {});
+    }
+    return { action: 'deny' };
+  });
+
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (isSetupMode && url.startsWith('data:text/html')) {
+      return;
+    }
+    const savedUrl = loadSavedServerUrl();
+    if (savedUrl && isSameServerOrigin(url, savedUrl)) {
+      return;
+    }
+    event.preventDefault();
+    if (isSafeHttpUrl(url)) {
+      shell.openExternal(url).catch(() => {});
     }
   });
 
@@ -663,7 +740,8 @@ function createPetWindow() {
   });
 
   const savedUrl = loadSavedServerUrl();
-  if (savedUrl) {
+  const savedSecret = loadSavedDesktopSecret();
+  if (savedUrl && savedSecret) {
     launchPetDesktopUrl(mainWindow, savedUrl);
   } else {
     enterSetupMode(mainWindow);
@@ -672,15 +750,15 @@ function createPetWindow() {
   return mainWindow;
 }
 
-ipcMain.on('pet:set-expanded', (_event, expanded) => {
-  if (!mainWindow || mainWindow.isDestroyed() || isSetupMode) return;
+ipcMain.on('pet:set-expanded', (event, expanded) => {
+  if (!assertTrustedIpcSender(event) || isSetupMode) return;
   isExpandedState = Boolean(expanded);
   ensurePetOnTop(mainWindow, true);
   updateTrayMenu();
 });
 
-ipcMain.on('pet:set-ignore-mouse', (_event, ignore) => {
-  if (!mainWindow || mainWindow.isDestroyed() || isSetupMode) return;
+ipcMain.on('pet:set-ignore-mouse', (event, ignore) => {
+  if (!assertTrustedIpcSender(event) || isSetupMode) return;
   if (ignore) {
     mainWindow.setIgnoreMouseEvents(true, { forward: true });
   } else {
@@ -689,71 +767,238 @@ ipcMain.on('pet:set-ignore-mouse', (_event, ignore) => {
   ensurePetOnTop(mainWindow, false);
 });
 
-ipcMain.on('pet:ensure-on-top', () => {
-  if (!mainWindow || mainWindow.isDestroyed() || isSetupMode) return;
+ipcMain.on('pet:ensure-on-top', (event) => {
+  if (!assertTrustedIpcSender(event) || isSetupMode) return;
   ensurePetOnTop(mainWindow, true);
 });
 
-ipcMain.on('pet:move-by', (_event, delta) => {
-  if (!mainWindow || mainWindow.isDestroyed() || !delta) return;
+ipcMain.on('pet:set-window-layer', (event, layer) => {
+  if (!assertTrustedIpcSender(event) || isSetupMode) return;
+  const normalized = saveWindowLayerToDisk(layer);
+  ensurePetOnTop(mainWindow, normalized === 'top');
+});
+
+ipcMain.on('pet:move-by', (event, delta) => {
+  if (!assertTrustedIpcSender(event) || !delta) return;
   const dx = Number(delta.dx) || 0;
   const dy = Number(delta.dy) || 0;
   if (dx === 0 && dy === 0) return;
   const [x, y] = mainWindow.getPosition();
   mainWindow.setPosition(Math.round(x + dx), Math.round(y + dy), false);
+  scheduleSaveWindowBounds(mainWindow);
 });
 
-ipcMain.on('pet:open-url-setup', () => {
+ipcMain.on('pet:open-external', (event, rawUrl) => {
+  if (!assertTrustedIpcSender(event)) return;
+  if (isSafeHttpUrl(rawUrl)) {
+    shell.openExternal(String(rawUrl)).catch(() => {});
+  }
+});
+
+ipcMain.on('pet:open-url-setup', (event) => {
+  if (!assertTrustedIpcSender(event, { allowSetup: true })) return;
   if (mainWindow && !mainWindow.isDestroyed()) {
     enterSetupMode(mainWindow);
   }
 });
 
-ipcMain.handle('pet:save-server-url', (_event, rawUrl) => {
+ipcMain.handle('pet:save-server-url', (event, payload) => {
+  if (!assertTrustedIpcSender(event, { allowSetup: true })) {
+    throw new Error('未授權的 IPC 呼叫來源');
+  }
+  const rawUrl = typeof payload === 'string' ? payload : payload?.url;
+  const rawSecret = typeof payload === 'object' && payload ? payload.desktopSecret : '';
   const normalized = saveServerUrlToDisk(rawUrl);
+  if (typeof rawSecret === 'string' && rawSecret.trim()) {
+    saveDesktopSecretToDisk(rawSecret);
+  } else if (!loadSavedDesktopSecret()) {
+    throw new Error('請填入 DESKTOP_IPC_SECRET（需與 Cloudflare 設定相同）');
+  }
   if (mainWindow && !mainWindow.isDestroyed()) {
     launchPetDesktopUrl(mainWindow, normalized);
   }
   return { ok: true, url: normalized };
 });
 
-ipcMain.handle('pet:get-settings', () => {
+ipcMain.handle('pet:get-settings', (event) => {
+  if (!assertTrustedIpcSender(event, { allowSettings: true })) {
+    throw new Error('未授權的 IPC 呼叫來源');
+  }
   return loadSavedSettings();
 });
 
-ipcMain.handle('pet:save-settings', (_event, rawSettings) => {
+ipcMain.handle('pet:save-settings', (event, rawSettings) => {
+  if (!assertTrustedIpcSender(event, { allowSettings: true })) {
+    throw new Error('未授權的 IPC 呼叫來源');
+  }
   const saved = saveSettingsToDisk(rawSettings);
   applyDisplaySettingsToPetWindow(mainWindow, saved);
   return saved;
 });
 
-ipcMain.handle('pet:reset-settings', () => {
+ipcMain.handle('pet:reset-settings', (event) => {
+  if (!assertTrustedIpcSender(event, { allowSettings: true })) {
+    throw new Error('未授權的 IPC 呼叫來源');
+  }
   const reset = resetSettingsOnDisk();
   applyDisplaySettingsToPetWindow(mainWindow, reset);
   return reset;
 });
 
-ipcMain.on('pet:open-settings', () => {
+ipcMain.on('pet:open-settings', (event) => {
+  if (!assertTrustedIpcSender(event)) return;
   openSettingsWindow();
 });
 
-ipcMain.handle('wa:connect', () => {
+ipcMain.handle('wa:connect', (event) => {
+  if (!assertTrustedIpcSender(event)) {
+    throw new Error('未授權的 IPC 呼叫來源');
+  }
   if (!waService) return { status: 'disconnected' };
   return waService.connect();
 });
 
-ipcMain.handle('wa:disconnect', () => {
+ipcMain.handle('wa:disconnect', (event) => {
+  if (!assertTrustedIpcSender(event)) {
+    throw new Error('未授權的 IPC 呼叫來源');
+  }
   if (!waService) return { status: 'disconnected' };
   return waService.disconnect();
 });
 
-ipcMain.handle('wa:get-status', () => {
+ipcMain.handle('wa:get-status', (event) => {
+  if (!assertTrustedIpcSender(event)) {
+    throw new Error('未授權的 IPC 呼叫來源');
+  }
   if (!waService) return { status: 'disconnected' };
   return waService.getStatus();
 });
 
+ipcMain.handle('vision:capture-context', (event, opts) => {
+  if (!assertTrustedIpcSender(event)) {
+    throw new Error('未授權的 IPC 呼叫來源');
+  }
+  if (!visionService) return { ok: false, error: '視覺服務尚未初始化' };
+  return visionService.captureScreenContext(opts || {});
+});
+
+ipcMain.handle('vision:check-status', (event) => {
+  if (!assertTrustedIpcSender(event)) {
+    throw new Error('未授權的 IPC 呼叫來源');
+  }
+  if (!visionService) return { online: false, modelReady: false, error: '視覺服務尚未初始化' };
+  return visionService.checkStatus();
+});
+
+ipcMain.handle('vision:get-config', (event) => {
+  if (!assertTrustedIpcSender(event)) {
+    throw new Error('未授權的 IPC 呼叫來源');
+  }
+  if (!visionService) return null;
+  return visionService.getVisionConfig();
+});
+
+ipcMain.handle('vision:save-config', (event, cfg) => {
+  if (!assertTrustedIpcSender(event)) {
+    throw new Error('未授權的 IPC 呼叫來源');
+  }
+  if (!visionService) return null;
+  const saved = visionService.updateVisionConfig(cfg);
+  updateTrayMenu();
+  return saved;
+});
+
+ipcMain.handle('vision:test-proactive', (event) => {
+  if (!assertTrustedIpcSender(event)) {
+    throw new Error('未授權的 IPC 呼叫來源');
+  }
+  if (!visionService) return { ok: false, error: '視覺服務尚未初始化' };
+  return visionService.evaluateProactiveScreen({ force: true, windowStaySec: 180 });
+});
+
+ipcMain.handle('actions:execute', (event, actions) => {
+  if (!assertTrustedIpcSender(event)) {
+    throw new Error('未授權的 IPC 呼叫來源');
+  }
+  if (!actionsService) return [];
+  return actionsService.executePendingActions(actions);
+});
+
+ipcMain.handle('actions:get-config', (event) => {
+  if (!assertTrustedIpcSender(event)) {
+    throw new Error('未授權的 IPC 呼叫來源');
+  }
+  if (!actionsService) return null;
+  return actionsService.getActionsConfig();
+});
+
+ipcMain.handle('actions:save-config', (event, cfg) => {
+  if (!assertTrustedIpcSender(event)) {
+    throw new Error('未授權的 IPC 呼叫來源');
+  }
+  if (!actionsService) return null;
+  return actionsService.updateActionsConfig(cfg);
+});
+
+async function runProactiveWatchTick() {
+  if (isProactiveTickRunning || isSetupMode || isExpandedState || !visionService) return;
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+
+  const cfg = visionService.getVisionConfig();
+  if (!cfg.proactiveEnabled) return;
+
+  try {
+    if (powerMonitor.getSystemIdleTime() >= 300) return;
+  } catch {
+    // ignore powerMonitor error
+  }
+
+  const now = Date.now();
+  const cooldownMs = Math.max(30, cfg.proactiveCooldownSec || 120) * 1000;
+  if (now - lastProactiveEvalAt < cooldownMs) return;
+
+  isProactiveTickRunning = true;
+  try {
+    const fg = await visionService.checkForegroundWindow();
+    if (fg.blockedKeyword) return;
+
+    if (fg.windowKey !== lastObservedWinKey) {
+      lastObservedWinKey = fg.windowKey;
+      lastWinChangedAt = now;
+    }
+    const windowStaySec = (now - lastWinChangedAt) / 1000;
+    const windowChangedSinceLastEval = Boolean(fg.windowKey && fg.windowKey !== lastProactiveWinKey);
+    const stayedLongEnough = windowStaySec >= Math.max(cfg.proactiveCooldownSec || 120, 180);
+
+    if (!windowChangedSinceLastEval && !stayedLongEnough) {
+      return;
+    }
+
+    lastProactiveEvalAt = now;
+    lastProactiveWinKey = fg.windowKey;
+
+    const result = await visionService.evaluateProactiveScreen({
+      winInfo: fg.winInfo,
+      windowStaySec,
+    });
+    if (result && result.ok && result.should_react && result.summary) {
+      if (mainWindow && !mainWindow.isDestroyed() && !isSetupMode) {
+        mainWindow.webContents.send('vision:proactive-candidate', result);
+      }
+    }
+  } catch {
+    // keep watch loop silent on transient errors
+  } finally {
+    isProactiveTickRunning = false;
+  }
+}
+
 app.on('before-quit', () => {
   isQuitting = true;
+  if (proactiveWatchTimer) {
+    clearInterval(proactiveWatchTimer);
+    proactiveWatchTimer = null;
+  }
   if (waService) {
     waService.stop();
   }
@@ -780,9 +1025,47 @@ app.whenReady().then(() => {
       }
     },
   });
+  visionService = createScreenVisionService({
+    getConfig: () => readConfigFile().visionConfig,
+    saveConfig: (nextVisionConfig) => writeConfigFile({ visionConfig: nextVisionConfig }),
+    getMainWindow: () => mainWindow,
+  });
+  actionsService = createLocalActionsService({
+    getConfig: () => readConfigFile().actionsConfig,
+    saveConfig: (nextActionsConfig) => writeConfigFile({ actionsConfig: nextActionsConfig }),
+    getMainWindow: () => mainWindow,
+    getVisionService: () => visionService,
+    documentsDir: app.getPath('documents'),
+    userDataDir: app.getPath('userData'),
+    onProgress: (progressPayload) => {
+      if (mainWindow && !mainWindow.isDestroyed() && !isSetupMode) {
+        mainWindow.webContents.send('actions:progress', progressPayload);
+      }
+    },
+  });
   createTray();
   createPetWindow();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.session.webRequest.onBeforeSendHeaders((details, callback) => {
+      const requestHeaders = { ...details.requestHeaders };
+      const savedUrl = loadSavedServerUrl();
+      const desktopSecret = loadSavedDesktopSecret();
+      if (!isSetupMode && desktopSecret && savedUrl && isSameServerOrigin(details.url, savedUrl)) {
+        try {
+          if (new URL(details.url).pathname.startsWith('/v1/pet/')) {
+            requestHeaders['X-Desktop-Client-Secret'] = desktopSecret;
+          }
+        } catch {
+          // ignore malformed URL
+        }
+      }
+      callback({ requestHeaders });
+    });
+  }
   waService.autoConnectIfLinked();
+  proactiveWatchTimer = setInterval(() => {
+    runProactiveWatchTick().catch(() => {});
+  }, 10000);
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {

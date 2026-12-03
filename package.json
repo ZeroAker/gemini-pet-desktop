@@ -21,6 +21,8 @@
       "preload.js",
       "settings-ui.js",
       "whatsapp-service.js",
+      "screen-vision-service.js",
+      "local-actions-service.js",
       "package.json",
       "assets/**/*"
     ],
