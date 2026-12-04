@@ -913,7 +913,8 @@ ipcMain.handle('vision:test-proactive', (event) => {
     throw new Error('未授權的 IPC 呼叫來源');
   }
   if (!visionService) return { ok: false, error: '視覺服務尚未初始化' };
-  return visionService.evaluateProactiveScreen({ force: true, windowStaySec: 180 });
+  const realStaySec = lastWinChangedAt > 0 ? Math.max(0, Math.round((Date.now() - lastWinChangedAt) / 1000)) : 0;
+  return visionService.evaluateProactiveScreen({ force: true, windowStaySec: realStaySec });
 });
 
 ipcMain.handle('actions:execute', (event, actions) => {
