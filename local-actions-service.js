@@ -143,9 +143,10 @@ function runPowerShell(command, cwd, timeoutMs = 20000) {
     if (cwd && fs.existsSync(cwd)) {
       opts.cwd = cwd;
     }
+    const encodedCommand = Buffer.from(String(command || ''), 'utf16le').toString('base64');
     execFile(
       'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command],
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encodedCommand],
       opts,
       (err, stdout, stderr) => {
         const outStr = String(stdout || '').trim().slice(0, 2000);
@@ -172,6 +173,8 @@ function runPowerShell(command, cwd, timeoutMs = 20000) {
 }
 
 function createLocalActionsService({ getConfig, saveConfig, getMainWindow, getVisionService, documentsDir, userDataDir, onProgress }) {
+  let lastGuiDisplayId = null;
+
   function getActionsConfig() {
     return sanitizeActionsConfig(getConfig(), documentsDir);
   }
@@ -385,7 +388,7 @@ function createLocalActionsService({ getConfig, saveConfig, getMainWindow, getVi
         return { ok: false, error: 'media_key 僅支援 play_pause | next | prev | mute | vol_up | vol_down' };
       }
       const ps = [
-        '$code = "[DllImport(\\"user32.dll\\")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);"',
+        "$code = '[DllImport(\"user32.dll\")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);'",
         '$t = Add-Type -MemberDefinition $code -Name MediaKey -Namespace Win32 -PassThru',
         `$t::keybd_event(${vk}, 0, 0, [UIntPtr]::Zero)`,
         `$t::keybd_event(${vk}, 0, 2, [UIntPtr]::Zero)`,
@@ -400,7 +403,7 @@ function createLocalActionsService({ getConfig, saveConfig, getMainWindow, getVi
       const ps = [
         `$p = Get-Process | Where-Object { $_.MainWindowTitle -like '*${safeNeedle}*' -or $_.ProcessName -like '*${safeNeedle}*' } | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1`,
         'if (-not $p) { Write-Output "NOT_FOUND"; exit 1 }',
-        '$code = "[DllImport(\\"user32.dll\\")] public static extern bool SetForegroundWindow(IntPtr hWnd); [DllImport(\\"user32.dll\\")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);"',
+        "$code = '[DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr hWnd); [DllImport(\"user32.dll\")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);'",
         '$t = Add-Type -MemberDefinition $code -Name WinFocusCtrl -Namespace Win32 -PassThru',
         '[void]$t::ShowWindow($p.MainWindowHandle, 9)',
         '[void]$t::SetForegroundWindow($p.MainWindowHandle)',
@@ -498,15 +501,23 @@ function createLocalActionsService({ getConfig, saveConfig, getMainWindow, getVi
     const mainWin = getMainWindow();
     let targetDisplay = screen.getPrimaryDisplay();
     try {
-      if (mainWin && !mainWin.isDestroyed()) {
+      const capturedDisplay =
+        lastGuiDisplayId !== null
+          ? screen.getAllDisplays().find((d) => String(d.id) === String(lastGuiDisplayId))
+          : null;
+      if (capturedDisplay) {
+        targetDisplay = capturedDisplay;
+      } else if (mainWin && !mainWin.isDestroyed()) {
         targetDisplay = screen.getDisplayMatching(mainWin.getBounds()) || targetDisplay;
       }
     } catch {
       // fallback primary display
     }
     const bounds = targetDisplay.bounds;
-    const dipX = Math.round(bounds.x + (nx / 1000) * bounds.width);
-    const dipY = Math.round(bounds.y + (ny / 1000) * bounds.height);
+    const rawDipX = Math.round(bounds.x + (nx / 1000) * bounds.width);
+    const rawDipY = Math.round(bounds.y + (ny / 1000) * bounds.height);
+    const dipX = Math.max(bounds.x, Math.min(bounds.x + bounds.width - 1, rawDipX));
+    const dipY = Math.max(bounds.y, Math.min(bounds.y + bounds.height - 1, rawDipY));
     const screenPt = screen.dipToScreenPoint({ x: dipX, y: dipY });
     return {
       normX: Math.round(nx),
@@ -515,6 +526,8 @@ function createLocalActionsService({ getConfig, saveConfig, getMainWindow, getVi
       dipY,
       screenX: screenPt.x,
       screenY: screenPt.y,
+      displayId: targetDisplay.id,
+      scaleFactor: targetDisplay.scaleFactor || 1,
     };
   }
 
@@ -557,7 +570,11 @@ function createLocalActionsService({ getConfig, saveConfig, getMainWindow, getVi
   async function runWin32MouseAction(screenX, screenY, mouseAction, deltaY, cfg) {
     const x = Math.round(screenX);
     const y = Math.round(screenY);
-    const ops = [`[void]$t::SetCursorPos(${x}, ${y})`];
+    const ops = [
+      'try { [void]$t::SetProcessDpiAwarenessContext([IntPtr](-4)) } catch { try { [void]$t::SetProcessDPIAware() } catch {} }',
+      `[void]$t::SetCursorPos(${x}, ${y})`,
+      `[void]$t::SetCursorPos(${x}, ${y})`,
+    ];
     if (mouseAction === 'click') {
       ops.push('Start-Sleep -Milliseconds 40', '$t::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)', '$t::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)');
     } else if (mouseAction === 'double_click') {
@@ -576,7 +593,7 @@ function createLocalActionsService({ getConfig, saveConfig, getMainWindow, getVi
       ops.push(`$t::mouse_event(0x0800, 0, 0, ${wheel}, [UIntPtr]::Zero)`);
     }
     const ps = [
-      '$code = "[DllImport(\\"user32.dll\\")] public static extern bool SetCursorPos(int X, int Y); [DllImport(\\"user32.dll\\")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, int dwData, UIntPtr dwExtraInfo);"',
+      "$code = '[DllImport(\"user32.dll\")] public static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext); [DllImport(\"user32.dll\")] public static extern bool SetProcessDPIAware(); [DllImport(\"user32.dll\")] public static extern bool SetCursorPos(int X, int Y); [DllImport(\"user32.dll\")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, int dwData, UIntPtr dwExtraInfo);'",
       '$t = Add-Type -MemberDefinition $code -Name WinMouse -Namespace Win32 -PassThru',
       ...ops,
     ].join('; ');
@@ -587,7 +604,7 @@ function createLocalActionsService({ getConfig, saveConfig, getMainWindow, getVi
     const downOps = vkCodes.map((vk) => `$t::keybd_event(${vk}, 0, 0, [UIntPtr]::Zero)`);
     const upOps = [...vkCodes].reverse().map((vk) => `$t::keybd_event(${vk}, 0, 2, [UIntPtr]::Zero)`);
     const ps = [
-      '$code = "[DllImport(\\"user32.dll\\")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);"',
+      "$code = '[DllImport(\"user32.dll\")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);'",
       '$t = Add-Type -MemberDefinition $code -Name WinKey -Namespace Win32 -PassThru',
       ...downOps,
       'Start-Sleep -Milliseconds 35',
@@ -718,6 +735,9 @@ function createLocalActionsService({ getConfig, saveConfig, getMainWindow, getVi
             forceImage: wantsGuiImage,
             userPrompt: String(args.prompt || '請描述目前電腦畫面狀況'),
           });
+          if (result && result.ok && result.display && result.display.id !== undefined) {
+            lastGuiDisplayId = result.display.id;
+          }
         }
       } else {
         result = { ok: false, error: `未知本機工具：${tool}` };

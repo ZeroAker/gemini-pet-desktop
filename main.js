@@ -999,6 +999,9 @@ app.on('before-quit', () => {
     clearInterval(proactiveWatchTimer);
     proactiveWatchTimer = null;
   }
+  if (visionService && typeof visionService.stop === 'function') {
+    visionService.stop();
+  }
   if (waService) {
     waService.stop();
   }

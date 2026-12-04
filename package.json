@@ -21,6 +21,7 @@
       "preload.js",
       "settings-ui.js",
       "whatsapp-service.js",
+      "gpu-vision-sidecar.js",
       "screen-vision-service.js",
       "local-actions-service.js",
       "package.json",

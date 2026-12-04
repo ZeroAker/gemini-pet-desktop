@@ -1,5 +1,6 @@
 const { desktopCapturer, screen } = require('electron');
 const { execFile } = require('node:child_process');
+const { createGpuVisionSidecar } = require('./gpu-vision-sidecar');
 
 const DEFAULT_VISION_CONFIG = Object.freeze({
   ollamaUrl: 'http://127.0.0.1:11434',
@@ -154,17 +155,20 @@ async function captureCompressedScreen(mainWin) {
   }
 
   const matched = sources.find((s) => String(s.display_id) === String(targetDisplay.id)) || sources[0];
+  const actualDisplay =
+    screen.getAllDisplays().find((d) => String(d.id) === String(matched.display_id)) || targetDisplay;
+  const thumbSize = matched.thumbnail.getSize();
   const jpegBuffer = matched.thumbnail.toJPEG(80);
   return {
     base64: jpegBuffer.toString('base64'),
     mime: 'image/jpeg',
-    width: targetWidth,
-    height: targetHeight,
+    width: thumbSize.width || targetWidth,
+    height: thumbSize.height || targetHeight,
     display: {
-      id: targetDisplay.id,
-      bounds: targetDisplay.bounds,
-      size: targetDisplay.size,
-      scaleFactor: targetDisplay.scaleFactor || 1,
+      id: actualDisplay.id,
+      bounds: actualDisplay.bounds,
+      size: actualDisplay.size,
+      scaleFactor: actualDisplay.scaleFactor || 1,
     },
   };
 }
@@ -264,8 +268,9 @@ async function describeWithLocalOllama(base64Jpeg, winInfo, userPrompt, config, 
         num_predict: 1024,
       },
       messages: [
-        { role: 'system', content: systemPrompt },
+        { role: 'system', content: `/no_think\n${systemPrompt}` },
         { role: 'user', content: userText, images: [base64Jpeg] },
+        ...(includeThinkFlag ? [{ role: 'assistant', content: '<think>\n\n</think>\n' }] : []),
       ],
     };
     if (includeThinkFlag) {
@@ -319,6 +324,7 @@ async function describeWithLocalOllama(base64Jpeg, winInfo, userPrompt, config, 
 
 function createScreenVisionService({ getConfig, saveConfig, getMainWindow }) {
   let isInferring = false;
+  const gpuSidecar = createGpuVisionSidecar();
 
   function getVisionConfig() {
     return sanitizeVisionConfig(getConfig());
@@ -327,17 +333,36 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow }) {
   function updateVisionConfig(nextRaw) {
     const sanitized = sanitizeVisionConfig(nextRaw);
     saveConfig(sanitized);
+    if (sanitized.proactiveEnabled) {
+      // Pre-warm GPU Vision Sidecar in background when proactive vision is enabled
+      gpuSidecar.ensureRunning().catch(() => {});
+    } else {
+      // Release sidecar resources immediately when proactive vision is turned off
+      gpuSidecar.stop();
+    }
     return sanitized;
+  }
+
+  function stop() {
+    gpuSidecar.stop();
   }
 
   async function checkStatus() {
     const config = getVisionConfig();
+    const sidecarInfo = gpuSidecar.getInfo();
+    const sidecarHealthy = await gpuSidecar.isHealthy(600);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 3000);
     try {
       const res = await fetch(`${config.ollamaUrl}/api/tags`, { signal: controller.signal });
       if (!res.ok) {
-        return { online: false, modelReady: false, model: config.model, error: `HTTP ${res.status}` };
+        return {
+          online: false,
+          modelReady: false,
+          model: config.model,
+          gpuSidecar: { ...sidecarInfo, running: sidecarHealthy },
+          error: `HTTP ${res.status}`,
+        };
       }
       const data = await res.json();
       const models = Array.isArray(data?.models) ? data.models.map((m) => String(m.name || '')) : [];
@@ -352,6 +377,7 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow }) {
         model: config.model,
         ollamaUrl: config.ollamaUrl,
         availableModels: models.slice(0, 12),
+        gpuSidecar: { ...sidecarInfo, running: sidecarHealthy },
       };
     } catch (err) {
       return {
@@ -359,6 +385,7 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow }) {
         modelReady: false,
         model: config.model,
         ollamaUrl: config.ollamaUrl,
+        gpuSidecar: { ...sidecarInfo, running: sidecarHealthy },
         error: err && err.name === 'AbortError' ? '連線逾時' : (err?.message || '無法連線至 Ollama'),
       };
     } finally {
@@ -378,6 +405,34 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow }) {
     isInferring = true;
     const startedAt = Date.now();
     try {
+      // Primary path: GPU-direct DXGI Sidecar with 5-layer privacy guard & high-res capture
+      // (Skip sidecar only for forceImage GUI-action calls which need Electron display coordinate metadata)
+      if (options.forceImage !== true) {
+        const effectiveMode = requestedMode === 'cloud_vision' && config.allowCloudFallback ? 'cloud_vision' : 'local_vlm';
+        const sidecarRes = await gpuSidecar.postJson('/v1/vision/capture', {
+          mode: effectiveMode,
+          userPrompt,
+          detail: true,
+          privacy_keywords: config.privacyKeywords,
+          ollama_url: config.ollamaUrl,
+          model: config.model,
+        });
+        if (!sidecarRes.sidecarUnavailable) {
+          if (sidecarRes.blocked) {
+            return {
+              ok: false,
+              blocked: true,
+              reason: `目前螢幕包含隱私視窗（${sidecarRes.reason || 'privacy'}），已自動略過截圖`,
+              elapsed_ms: sidecarRes.elapsed_ms || Date.now() - startedAt,
+            };
+          }
+          if (sidecarRes.ok) {
+            return sidecarRes;
+          }
+        }
+      }
+
+      // Fallback path: Electron desktopCapturer + local Ollama
       const winInfo = await getForegroundWindowInfo();
       const blockedKeyword = isPrivacyBlocked(winInfo, config);
       if (blockedKeyword) {
@@ -454,6 +509,40 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow }) {
     isInferring = true;
     const startedAt = Date.now();
     try {
+      // Primary path: GPU-direct DXGI Sidecar (720p + all-visible-windows privacy + Frame Diff)
+      const sidecarRes = await gpuSidecar.postJson('/v1/vision/proactive-check', {
+        sensitivity: config.proactiveSensitivity,
+        force,
+        privacy_keywords: config.privacyKeywords,
+        ollama_url: config.ollamaUrl,
+        model: config.model,
+      });
+      if (!sidecarRes.sidecarUnavailable) {
+        if (sidecarRes.blocked) {
+          return {
+            ok: false,
+            blocked: true,
+            skipped: true,
+            reason: `目前螢幕包含隱私視窗（${sidecarRes.reason || 'privacy'}），已自動略過截圖`,
+          };
+        }
+        if (sidecarRes.skipped_static) {
+          return { ok: true, should_react: false, skipped: true };
+        }
+        if (sidecarRes.ok) {
+          return {
+            ok: true,
+            should_react: force ? true : Boolean(sidecarRes.should_react),
+            sensitivity: config.proactiveSensitivity,
+            app_title: sidecarRes.app_title || '',
+            summary: sidecarRes.summary || '',
+            mood_hint: sidecarRes.mood_hint || 'caring',
+            elapsed_ms: sidecarRes.elapsed_ms || Date.now() - startedAt,
+          };
+        }
+      }
+
+      // Fallback path: Electron desktopCapturer + local Ollama
       const winInfo = options.winInfo || (await getForegroundWindowInfo());
       const blockedKeyword = isPrivacyBlocked(winInfo, config);
       if (blockedKeyword) {
@@ -501,6 +590,7 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow }) {
     captureScreenContext,
     checkForegroundWindow,
     evaluateProactiveScreen,
+    stop,
   };
 }
 
