@@ -754,6 +754,15 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow }) {
     }
   }
 
+  // Auto-start GPU Vision Sidecar on app launch if proactive vision is already enabled
+  try {
+    if (getVisionConfig().proactiveEnabled) {
+      gpuSidecar.ensureRunning().catch(() => {});
+    }
+  } catch {
+    // ignore startup prewarm errors
+  }
+
   return {
     getVisionConfig,
     updateVisionConfig,
