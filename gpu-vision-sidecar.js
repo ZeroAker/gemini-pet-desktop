@@ -1,4 +1,5 @@
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 
@@ -8,9 +9,10 @@ const DEFAULT_SIDECAR_PORT = 8766;
 function resolveSidecarDir() {
   const candidates = [
     process.env.GPU_VISION_SIDECAR_DIR,
-    path.join(__dirname, 'sidecar'),
     process.resourcesPath ? path.join(process.resourcesPath, 'sidecar') : '',
+    path.join(__dirname, 'sidecar'),
     path.join(__dirname, '..', 'gemini-pet-bff', 'sidecar'),
+    path.join(os.homedir(), 'Workspace', 'gemini-pet-bff', 'sidecar'),
   ].filter(Boolean);
 
   for (const dir of candidates) {

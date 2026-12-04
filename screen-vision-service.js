@@ -681,15 +681,18 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow }) {
           return { ok: true, should_react: false, skipped: true };
         }
         if (sidecarRes.ok) {
-          const keywords = normalizeKeywords(sidecarRes.keywords, sidecarRes.app_title || '');
-          const continuityInfo = evaluateTaskContinuity(keywords, sidecarRes.app_title || '', options.windowStaySec);
+          const identity = sidecarRes.app_identity || sidecarRes.app_title || '';
+          const keywords = normalizeKeywords(sidecarRes.keywords, identity);
+          const continuityInfo = evaluateTaskContinuity(keywords, identity, options.windowStaySec);
           const recentMemory = getRecentMemorySnapshot();
-          recordObservation(sidecarRes.app_title || '', sidecarRes.summary || '', keywords);
+          recordObservation(identity, sidecarRes.summary || '', keywords);
           return {
             ok: true,
             should_react: force ? true : Boolean(sidecarRes.should_react),
             sensitivity: config.proactiveSensitivity,
             app_title: sidecarRes.app_title || '',
+            app_identity: identity,
+            process_name: sidecarRes.process_name || '',
             summary: sidecarRes.summary || '',
             keywords,
             continuity: continuityInfo.continuity,
