@@ -34,6 +34,8 @@ contextBridge.exposeInMainWorld('electronPet', {
   checkVisionStatus: () => ipcRenderer.invoke('vision:check-status'),
   getVisionConfig: () => ipcRenderer.invoke('vision:get-config'),
   saveVisionConfig: (cfg) => ipcRenderer.invoke('vision:save-config', cfg),
+  openVisionHintsFile: () => ipcRenderer.invoke('vision:open-hints-file'),
+  reloadVisionHintsFile: () => ipcRenderer.invoke('vision:reload-hints-file'),
   testProactiveVision: () => ipcRenderer.invoke('vision:test-proactive'),
   onProactiveVisionCandidate: (cb) => subscribeChannel('vision:proactive-candidate', cb),
   onVisionConfigUpdated: (cb) => subscribeChannel('vision:config-updated', cb),

@@ -501,9 +501,7 @@ function buildPetMenu() {
       enabled: !isSetupMode && Boolean(visionService),
       click: (menuItem) => {
         if (!visionService) return;
-        const curr = visionService.getVisionConfig();
         const nextCfg = visionService.updateVisionConfig({
-          ...curr,
           proactiveEnabled: Boolean(menuItem.checked),
         });
         if (mainWindow && !mainWindow.isDestroyed() && !isSetupMode) {
@@ -908,6 +906,38 @@ ipcMain.handle('vision:save-config', (event, cfg) => {
   return saved;
 });
 
+ipcMain.handle('vision:open-hints-file', async (event) => {
+  if (!assertTrustedIpcSender(event)) {
+    throw new Error('未授權的 IPC 呼叫來源');
+  }
+  if (!visionService) return { ok: false, error: '視覺服務尚未初始化' };
+  const ensured = visionService.ensureAppHintsFile();
+  if (!ensured || !ensured.filePath) {
+    return { ok: false, error: '無法取得本機規則檔路徑' };
+  }
+  try {
+    const openErr = await shell.openPath(ensured.filePath);
+    if (openErr) {
+      shell.showItemInFolder(ensured.filePath);
+    }
+    return { ok: true, filePath: ensured.filePath, created: Boolean(ensured.created) };
+  } catch (err) {
+    return {
+      ok: false,
+      filePath: ensured.filePath,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+});
+
+ipcMain.handle('vision:reload-hints-file', (event) => {
+  if (!assertTrustedIpcSender(event)) {
+    throw new Error('未授權的 IPC 呼叫來源');
+  }
+  if (!visionService) return null;
+  return visionService.reloadAppHints();
+});
+
 ipcMain.handle('vision:test-proactive', (event) => {
   if (!assertTrustedIpcSender(event)) {
     throw new Error('未授權的 IPC 呼叫來源');
@@ -1033,6 +1063,7 @@ app.whenReady().then(() => {
     getConfig: () => readConfigFile().visionConfig,
     saveConfig: (nextVisionConfig) => writeConfigFile({ visionConfig: nextVisionConfig }),
     getMainWindow: () => mainWindow,
+    documentsDir: app.getPath('documents'),
   });
   actionsService = createLocalActionsService({
     getConfig: () => readConfigFile().actionsConfig,
