@@ -25,18 +25,29 @@ const DEFAULT_APP_HINTS = Object.freeze([
       'This is Antigravity (an AI coding IDE, NOT VS Code — NEVER call it VS Code). Do NOT describe generic editor layout or sidebar file trees. Focus on the actual task, conversation topic, code changes, or terminal/error output.',
   },
   {
-    match_process: ['wowclassic.exe'],
-    display_name: '魔獸世界：經典版 (WoW Classic)',
-    tags: ['wow', 'wow-classic'],
-    focus_prompt:
-      'This is World of Warcraft Classic (often with modded UI/addons). NEVER describe generic HUD layout (e.g. action bars at bottom, icon count, dark visuals, or "chat box has Chinese text"). Pick the top 2-3 most meaningful gameplay facts by priority (never guess unreadable tiny text): 1) Target & Combat (center nameplate and bottom-center target frame): exact boss/mob name, golden elite or silver rare dragon, remaining HP%, and whether casting/channeling or idle. 2) Zone & Activity (top-right minimap zone name and optional top-left dungeon map): dungeon, raid, open world, city, or auction house. 3) Party & Survival (left party/raid frames, bottom-center player HP/mana, and low-supply alerts like 0 food/water/potions): solo vs 5-man/raid, low HP/mana, or death/wipe. 4) High-signal Highlights: bottom-right Details! DPS/healing rank, quest objectives on right, loot rolls, or rare-mob/threat alerts and brief dungeon party calls in bottom-left chat (NEVER transcribe private whispers).',
+    match_process: ['wow.exe'],
+    match_path: ['_forever_'],
+    display_name: '魔獸世界：永恆 (WoW Forever)',
+    tags: ['wow', 'wow-forever'],
+    focus_prompt: [
+      "This is World of Warcraft Forever with modded UI (exact panel positions may shift slightly). NEVER describe generic HUD layout (action bars, icon count, dark visuals, or 'chat has Chinese text'). Pick ONLY the top 2-3 most interesting gameplay facts visible right now; never guess unreadable tiny text.",
+      "1) TARGET & COMBAT (lower-center target frame & center enemy nameplate): boss/mob name, level, golden elite or silver rare dragon, HP%, combat/casting ('正在引導').",
+      '2) ZONE & SCENE (upper-right minimap header & optional dungeon map): exact zone name; identify dungeon, raid, open world, major city AFK/idling, flight path/taxi ride, or Auction House (browsing/selling prices).',
+      "3) SURVIVAL & PARTY (left '隊伍'/party/raid frames, lower-center player frame, consumable reminder icons): solo vs 5-man/raid, low HP/mana, grayscale ghost/death/corpse run ('釋放靈魂') or wipe, and 0-count supplies (food/water/potions).",
+      "4) HIGHLIGHTS (lower-right '即時輸出傷害'/'造成治療' meters, popups, lower-left chat): player's DPS/heal rank if readable, level-up, blue/purple loot or Need/Greed roll windows ('需求'/'貪婪'), rare-mob/threat alerts ('威脅警報'/'稀有怪'), crafted/looted items ('拾取'/'製造了'), or brief '[隊長]'/'[隊伍]' calls. NEVER transcribe private whispers.",
+    ],
   },
   {
     match_process: ['wow.exe'],
-    display_name: '魔獸世界 (World of Warcraft)',
-    tags: ['wow', 'mmorpg'],
-    focus_prompt:
-      'This is World of Warcraft (often with modded UI/addons). NEVER describe generic HUD layout (e.g. action bars at bottom, icon count, or "chat box has Chinese text"). Pick the top 2-3 most meaningful gameplay facts by priority (never guess unreadable tiny text): 1) Target & Combat (center nameplate and bottom-center target frame): exact boss/mob name, elite/rare status, remaining HP%, and combat/casting state. 2) Mode & Location (top-right minimap zone name, right-side Mythic+ keystone timer/level/enemy forces, or raid boss timers): Mythic+ dungeon, raid, Delve, PvP, open world, city, or auction house. 3) Party & Vitals (left party/raid frames, player HP/resource): solo vs group, low HP, death, or wipe. 4) Highlights: bottom-right DPS/healing meter rank, loot/achievement/vault popups, quest tracker objectives, or notable party/raid alerts in bottom-left chat (NEVER transcribe private whispers).',
+    display_name: '魔獸世界：正式服 (WoW Retail)',
+    tags: ['wow', 'wow-retail'],
+    focus_prompt: [
+      "This is World of Warcraft Retail with modded UI (exact panel positions may shift slightly). NEVER describe generic HUD layout (action bars, icon count, or 'chat has Chinese text'). Pick ONLY the top 2-3 most interesting gameplay facts visible right now; never guess unreadable tiny text.",
+      '1) TARGET & COMBAT (lower-center target frame & center enemy nameplate): boss/mob name, elite/rare status, HP%, combat/casting state.',
+      '2) MODE & SCENE (upper-right minimap header, right-side Mythic+ keystone timer/level/enemy forces, or raid boss timers): exact zone name; identify Mythic+ dungeon, raid, Delve, PvP, open world, Skyriding/flight path, major city AFK/idling, or Auction House (browsing/selling prices).',
+      "3) SURVIVAL & PARTY (left party/raid frames, lower-center player frame, supply icons): solo vs group/raid, low HP/mana, grayscale ghost/death/corpse run ('釋放靈魂') or wipe, and 0-count consumables.",
+      "4) HIGHLIGHTS (lower-right '即時輸出傷害'/'造成治療' meters, popups, lower-left chat): player's DPS/heal rank if readable, level-up, epic loot or Need/Greed roll windows ('需求'/'貪婪'), achievement/Great Vault popups, quest objectives, or notable party/raid alerts. NEVER transcribe private whispers.",
+    ],
   },
   {
     match_process: ['htgame.exe'],
@@ -69,7 +80,7 @@ function resolveAppHintsFilePath(rawPath, documentsDir) {
   return path.isAbsolute(resolved) ? resolved : fallback;
 }
 
-function normalizeFocusPrompt(rawPrompt) {
+function focusPromptToString(rawPrompt) {
   if (Array.isArray(rawPrompt)) {
     return rawPrompt
       .filter((line) => typeof line === 'string' && line.trim().length > 0)
@@ -80,25 +91,53 @@ function normalizeFocusPrompt(rawPrompt) {
   return typeof rawPrompt === 'string' ? rawPrompt.trim().slice(0, MAX_FOCUS_PROMPT_LENGTH) : '';
 }
 
+function sanitizeFocusPrompt(rawPrompt) {
+  if (Array.isArray(rawPrompt)) {
+    const out = [];
+    let total = 0;
+    for (const line of rawPrompt) {
+      if (typeof line !== 'string') continue;
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      const sep = out.length > 0 ? 1 : 0;
+      const remaining = MAX_FOCUS_PROMPT_LENGTH - total - sep;
+      if (remaining <= 0) break;
+      const slice = trimmed.slice(0, remaining);
+      out.push(slice);
+      total += sep + slice.length;
+    }
+    return out;
+  }
+  return typeof rawPrompt === 'string' ? rawPrompt.trim().slice(0, MAX_FOCUS_PROMPT_LENGTH) : '';
+}
+
 function normalizeProcessToken(proc) {
   return String(proc || '').trim().toLowerCase().replace(/\.exe$/i, '');
 }
 
-function matchAppHint(hints, processName, windowTitle) {
+function matchAppHint(hints, processName, windowTitle, exePath = '') {
   if (!Array.isArray(hints) || hints.length === 0) return null;
   const procRaw = String(processName || '').trim().toLowerCase();
   const procNorm = normalizeProcessToken(procRaw);
   const titleLow = String(windowTitle || '').trim().toLowerCase();
+  const pathLow = String(exePath || '').trim().toLowerCase().replace(/\//g, '\\');
   for (const rule of hints) {
     if (!rule || typeof rule !== 'object') continue;
     const matchProcs = Array.isArray(rule.match_process) ? rule.match_process : [];
+    const matchPaths = Array.isArray(rule.match_path) ? rule.match_path : [];
     const matchTitles = Array.isArray(rule.match_title) ? rule.match_title : [];
-    if (matchProcs.length === 0 && matchTitles.length === 0) continue;
+    if (matchProcs.length === 0 && matchPaths.length === 0 && matchTitles.length === 0) continue;
     const procOk =
       matchProcs.length === 0 ||
       matchProcs.some((p) => {
         const clean = String(p || '').trim().toLowerCase();
         return clean && (clean === procRaw || normalizeProcessToken(clean) === procNorm);
+      });
+    const pathOk =
+      matchPaths.length === 0 ||
+      matchPaths.some((p) => {
+        const clean = String(p || '').trim().toLowerCase().replace(/\//g, '\\');
+        return clean && pathLow.includes(clean);
       });
     const titleOk =
       matchTitles.length === 0 ||
@@ -106,7 +145,7 @@ function matchAppHint(hints, processName, windowTitle) {
         const clean = String(t || '').trim().toLowerCase();
         return clean && titleLow.includes(clean);
       });
-    if (procOk && titleOk) {
+    if (procOk && pathOk && titleOk) {
       return rule;
     }
   }
@@ -148,18 +187,22 @@ function sanitizeAppHints(rawHints) {
     const matchProcess = Array.isArray(item.match_process)
       ? item.match_process.filter((p) => typeof p === 'string' && p.trim()).map((p) => p.trim().toLowerCase()).slice(0, 10)
       : [];
+    const matchPath = Array.isArray(item.match_path)
+      ? item.match_path.filter((p) => typeof p === 'string' && p.trim()).map((p) => p.trim().toLowerCase()).slice(0, 10)
+      : [];
     const matchTitle = Array.isArray(item.match_title)
       ? item.match_title.filter((t) => typeof t === 'string' && t.trim()).map((t) => t.trim().toLowerCase()).slice(0, 10)
       : [];
-    if (matchProcess.length === 0 && matchTitle.length === 0) continue;
+    if (matchProcess.length === 0 && matchPath.length === 0 && matchTitle.length === 0) continue;
     cleaned.push({
       match_process: matchProcess,
+      ...(matchPath.length > 0 ? { match_path: matchPath } : {}),
       ...(matchTitle.length > 0 ? { match_title: matchTitle } : {}),
       display_name: typeof item.display_name === 'string' ? item.display_name.trim().slice(0, 80) : '',
       tags: Array.isArray(item.tags)
         ? item.tags.filter((t) => typeof t === 'string' && t.trim()).map((t) => t.trim().toLowerCase()).slice(0, 6)
         : [],
-      focus_prompt: normalizeFocusPrompt(item.focus_prompt),
+      focus_prompt: sanitizeFocusPrompt(item.focus_prompt),
     });
   }
   return cleaned;
@@ -254,7 +297,7 @@ function sanitizeVisionConfig(raw, documentsDir) {
 
 function getForegroundWindowInfo() {
   if (process.platform !== 'win32') {
-    return Promise.resolve({ title: '', processName: '' });
+    return Promise.resolve({ title: '', processName: '', exePath: '' });
   }
   const psScript = [
     '$code = @"',
@@ -273,9 +316,9 @@ function getForegroundWindowInfo() {
     '[void][WinFocus]::GetWindowText($h, $sb, $sb.Capacity)',
     '$pidOut = 0',
     '[void][WinFocus]::GetWindowThreadProcessId($h, [ref]$pidOut)',
-    '$procName = ""',
-    'if ($pidOut -gt 0) { $p = Get-Process -Id $pidOut -ErrorAction SilentlyContinue; if ($p) { $procName = $p.ProcessName } }',
-    '[PSCustomObject]@{ title = $sb.ToString(); processName = $procName } | ConvertTo-Json -Compress',
+    '$procName = ""; $exePath = ""',
+    'if ($pidOut -gt 0) { $p = Get-Process -Id $pidOut -ErrorAction SilentlyContinue; if ($p) { $procName = $p.ProcessName; try { if ($p.Path) { $exePath = [string]$p.Path } } catch {} } }',
+    '[PSCustomObject]@{ title = $sb.ToString(); processName = $procName; exePath = $exePath } | ConvertTo-Json -Compress',
   ].join('; ');
 
   return new Promise((resolve) => {
@@ -285,7 +328,7 @@ function getForegroundWindowInfo() {
       { timeout: 1500, windowsHide: true, maxBuffer: 64 * 1024 },
       (err, stdout) => {
         if (err || !stdout) {
-          resolve({ title: '', processName: '' });
+          resolve({ title: '', processName: '', exePath: '' });
           return;
         }
         try {
@@ -293,9 +336,10 @@ function getForegroundWindowInfo() {
           resolve({
             title: typeof parsed.title === 'string' ? parsed.title : '',
             processName: typeof parsed.processName === 'string' ? parsed.processName : '',
+            exePath: typeof parsed.exePath === 'string' ? parsed.exePath : '',
           });
         } catch {
-          resolve({ title: '', processName: '' });
+          resolve({ title: '', processName: '', exePath: '' });
         }
       }
     );
@@ -413,10 +457,11 @@ async function describeWithLocalOllama(base64Jpeg, winInfo, userPrompt, config, 
         ? '只有在有明顯報錯、進度完成彈窗、或明顯切換去睇片/打機時才設 should_react=true；普通瀏覽、打字或重複畫面一律設 should_react=false。'
         : '當看到報錯訊息、切換到新的工作/網頁/影片/遊戲內容、或長時間停留在同一畫面時，設 should_react=true；只有純空白或毫無變化的重複操作才設 should_react=false。';
 
-  const matchedHint = matchAppHint(config.appHints, winInfo.processName, winInfo.title);
+  const matchedHint = matchAppHint(config.appHints, winInfo.processName, winInfo.title, winInfo.exePath);
+  const matchedFocusText = matchedHint ? focusPromptToString(matchedHint.focus_prompt) : '';
   const focusRuleLine =
-    matchedHint && matchedHint.focus_prompt
-      ? `APP-SPECIFIC FOCUS RULE (${matchedHint.display_name || winInfo.processName || 'App'}): ${matchedHint.focus_prompt}`
+    matchedHint && matchedFocusText
+      ? `APP-SPECIFIC FOCUS RULE (${matchedHint.display_name || winInfo.processName || 'App'}): ${matchedFocusText}`
       : '';
 
   const systemPrompt = isProactive
