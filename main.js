@@ -938,6 +938,50 @@ ipcMain.handle('vision:reload-hints-file', (event) => {
   return visionService.reloadAppHints();
 });
 
+ipcMain.handle('vision:open-vlm-prompts-file', async (event) => {
+  if (!assertTrustedIpcSender(event)) {
+    throw new Error('未授權的 IPC 呼叫來源');
+  }
+  if (!visionService) return { ok: false, error: '視覺服務尚未初始化' };
+  const ensured = visionService.ensureVlmPromptsFile();
+  if (!ensured || !ensured.filePath) {
+    return { ok: false, error: '無法取得 VLM 提示詞檔路徑' };
+  }
+  try {
+    const openErr = await shell.openPath(ensured.filePath);
+    if (openErr) shell.showItemInFolder(ensured.filePath);
+    return { ok: true, filePath: ensured.filePath, created: Boolean(ensured.created) };
+  } catch (err) {
+    return { ok: false, filePath: ensured.filePath, error: err instanceof Error ? err.message : String(err) };
+  }
+});
+
+ipcMain.handle('vision:open-pet-style-file', async (event) => {
+  if (!assertTrustedIpcSender(event)) {
+    throw new Error('未授權的 IPC 呼叫來源');
+  }
+  if (!visionService) return { ok: false, error: '視覺服務尚未初始化' };
+  const ensured = visionService.ensurePetStyleFile();
+  if (!ensured || !ensured.filePath) {
+    return { ok: false, error: '無法取得桌寵風格檔路徑' };
+  }
+  try {
+    const openErr = await shell.openPath(ensured.filePath);
+    if (openErr) shell.showItemInFolder(ensured.filePath);
+    return { ok: true, filePath: ensured.filePath, created: Boolean(ensured.created) };
+  } catch (err) {
+    return { ok: false, filePath: ensured.filePath, error: err instanceof Error ? err.message : String(err) };
+  }
+});
+
+ipcMain.handle('vision:get-pet-style-prompt', (event) => {
+  if (!assertTrustedIpcSender(event)) {
+    throw new Error('未授權的 IPC 呼叫來源');
+  }
+  if (!visionService) return null;
+  return visionService.getPetStylePrompt();
+});
+
 ipcMain.handle('vision:test-proactive', (event) => {
   if (!assertTrustedIpcSender(event)) {
     throw new Error('未授權的 IPC 呼叫來源');

@@ -56,6 +56,7 @@ function createGpuVisionSidecar(options = {}) {
   const host = options.host || DEFAULT_SIDECAR_HOST;
   const port = Number(options.port) || DEFAULT_SIDECAR_PORT;
   const getAppHintsFilePath = typeof options.getAppHintsFilePath === 'function' ? options.getAppHintsFilePath : null;
+  const getVlmPromptsFilePath = typeof options.getVlmPromptsFilePath === 'function' ? options.getVlmPromptsFilePath : null;
   const baseUrl = `http://${host}:${port}`;
 
   let childProc = null;
@@ -94,13 +95,19 @@ function createGpuVisionSidecar(options = {}) {
 
       const pythonExe = resolvePythonExecutable(sidecarDir);
       const hintsFilePath = getAppHintsFilePath ? String(getAppHintsFilePath() || '').trim() : '';
+      const vlmPromptsFilePath = getVlmPromptsFilePath ? String(getVlmPromptsFilePath() || '').trim() : '';
       const args = ['server.py', '--parent-pid', String(process.pid), '--port', String(port)];
       if (hintsFilePath) {
         args.push('--app-hints-file', hintsFilePath);
       }
-      const spawnEnv = hintsFilePath
-        ? { ...process.env, VISION_APP_HINTS_FILE: hintsFilePath }
-        : process.env;
+      if (vlmPromptsFilePath) {
+        args.push('--vlm-prompts-file', vlmPromptsFilePath);
+      }
+      const spawnEnv = {
+        ...process.env,
+        ...(hintsFilePath ? { VISION_APP_HINTS_FILE: hintsFilePath } : {}),
+        ...(vlmPromptsFilePath ? { VISION_VLM_PROMPTS_FILE: vlmPromptsFilePath } : {}),
+      };
 
       try {
         const proc = spawn(pythonExe, args, {
