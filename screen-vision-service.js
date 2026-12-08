@@ -264,7 +264,7 @@ function matchAppHint(hints, processName, windowTitle, exePath = '') {
 
 const DEFAULT_VISION_CONFIG = Object.freeze({
   ollamaUrl: 'http://127.0.0.1:11434',
-  model: 'qwen3-vl:8b',
+  model: 'qwen3.5:9b',
   resolution: '1440p',
   cropMode: 'active_window',
   allowCloudFallback: false,
@@ -613,6 +613,10 @@ async function describeWithLocalOllama(base64Jpeg, winInfo, userPrompt, config, 
         .filter(Boolean)
         .join('\n');
 
+  const modelLower = String(config.model || '').trim().toLowerCase();
+  const useLegacyQwen3Prefill =
+    modelLower.startsWith('qwen3-vl') || modelLower.startsWith('qwen3:') || modelLower === 'qwen3';
+
   async function requestOllama(includeThinkFlag) {
     const payload = {
       model: config.model,
@@ -623,9 +627,11 @@ async function describeWithLocalOllama(base64Jpeg, winInfo, userPrompt, config, 
         num_predict: 1024,
       },
       messages: [
-        { role: 'system', content: `/no_think\n${systemPrompt}` },
+        { role: 'system', content: useLegacyQwen3Prefill ? `/no_think\n${systemPrompt}` : systemPrompt },
         { role: 'user', content: userText, images: [base64Jpeg] },
-        ...(includeThinkFlag ? [{ role: 'assistant', content: '<think>\n\n</think>\n' }] : []),
+        ...(useLegacyQwen3Prefill && includeThinkFlag
+          ? [{ role: 'assistant', content: '<think>\n\n</think>\n' }]
+          : []),
       ],
     };
     if (includeThinkFlag) {
