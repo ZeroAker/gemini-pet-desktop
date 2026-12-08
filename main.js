@@ -12,6 +12,8 @@ const SETUP_WIDTH = 440;
 const SETUP_HEIGHT = 420;
 const SETTINGS_WIDTH = 440;
 const SETTINGS_HEIGHT = 430;
+// 暫時停用本機電腦操控權限（含 IPC 與動作執行服務）；待功能完善後改回 true 即可重新啟用
+const DESKTOP_CONTROL_ENABLED = false;
 const DEFAULT_SETTINGS = Object.freeze({
   avatarScale: 1,
   bubbleScale: 1,
@@ -995,7 +997,13 @@ ipcMain.handle('actions:execute', (event, actions) => {
   if (!assertTrustedIpcSender(event)) {
     throw new Error('未授權的 IPC 呼叫來源');
   }
-  if (!actionsService) return [];
+  if (!DESKTOP_CONTROL_ENABLED || !actionsService) {
+    return (Array.isArray(actions) ? actions : []).map((a) => ({
+      call_id: String(a?.call_id || ''),
+      tool: String(a?.tool || ''),
+      result: { ok: false, disabled: true, error: '電腦操控功能暫時停用中' },
+    }));
+  }
   return actionsService.executePendingActions(actions);
 });
 
@@ -1003,7 +1011,9 @@ ipcMain.handle('actions:get-config', (event) => {
   if (!assertTrustedIpcSender(event)) {
     throw new Error('未授權的 IPC 呼叫來源');
   }
-  if (!actionsService) return null;
+  if (!DESKTOP_CONTROL_ENABLED || !actionsService) {
+    return { enabled: false, guiEnabled: false, workspaceDir: '', disabled: true };
+  }
   return actionsService.getActionsConfig();
 });
 
@@ -1011,7 +1021,9 @@ ipcMain.handle('actions:save-config', (event, cfg) => {
   if (!assertTrustedIpcSender(event)) {
     throw new Error('未授權的 IPC 呼叫來源');
   }
-  if (!actionsService) return null;
+  if (!DESKTOP_CONTROL_ENABLED || !actionsService) {
+    return { enabled: false, guiEnabled: false, workspaceDir: '', disabled: true };
+  }
   return actionsService.updateActionsConfig(cfg);
 });
 
@@ -1109,19 +1121,21 @@ app.whenReady().then(() => {
     getMainWindow: () => mainWindow,
     documentsDir: app.getPath('documents'),
   });
-  actionsService = createLocalActionsService({
-    getConfig: () => readConfigFile().actionsConfig,
-    saveConfig: (nextActionsConfig) => writeConfigFile({ actionsConfig: nextActionsConfig }),
-    getMainWindow: () => mainWindow,
-    getVisionService: () => visionService,
-    documentsDir: app.getPath('documents'),
-    userDataDir: app.getPath('userData'),
-    onProgress: (progressPayload) => {
-      if (mainWindow && !mainWindow.isDestroyed() && !isSetupMode) {
-        mainWindow.webContents.send('actions:progress', progressPayload);
-      }
-    },
-  });
+  actionsService = DESKTOP_CONTROL_ENABLED
+    ? createLocalActionsService({
+        getConfig: () => readConfigFile().actionsConfig,
+        saveConfig: (nextActionsConfig) => writeConfigFile({ actionsConfig: nextActionsConfig }),
+        getMainWindow: () => mainWindow,
+        getVisionService: () => visionService,
+        documentsDir: app.getPath('documents'),
+        userDataDir: app.getPath('userData'),
+        onProgress: (progressPayload) => {
+          if (mainWindow && !mainWindow.isDestroyed() && !isSetupMode) {
+            mainWindow.webContents.send('actions:progress', progressPayload);
+          }
+        },
+      })
+    : null;
   createTray();
   createPetWindow();
   if (mainWindow && !mainWindow.isDestroyed()) {

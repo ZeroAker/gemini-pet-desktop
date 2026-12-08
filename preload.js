@@ -1,5 +1,8 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+// 暫時停用本機電腦操控權限（與 main.js 同步）；待功能完善後改回 true 即可重新開放
+const DESKTOP_CONTROL_ENABLED = false;
+
 function subscribeChannel(channel, cb) {
   if (typeof cb !== 'function') return () => {};
   const handler = (_event, payload) => cb(payload);
@@ -42,8 +45,12 @@ contextBridge.exposeInMainWorld('electronPet', {
   testProactiveVision: () => ipcRenderer.invoke('vision:test-proactive'),
   onProactiveVisionCandidate: (cb) => subscribeChannel('vision:proactive-candidate', cb),
   onVisionConfigUpdated: (cb) => subscribeChannel('vision:config-updated', cb),
-  executeDesktopActions: (actions) => ipcRenderer.invoke('actions:execute', actions),
-  getActionsConfig: () => ipcRenderer.invoke('actions:get-config'),
-  saveActionsConfig: (cfg) => ipcRenderer.invoke('actions:save-config', cfg),
-  onActionProgress: (cb) => subscribeChannel('actions:progress', cb),
+  ...(DESKTOP_CONTROL_ENABLED
+    ? {
+        executeDesktopActions: (actions) => ipcRenderer.invoke('actions:execute', actions),
+        getActionsConfig: () => ipcRenderer.invoke('actions:get-config'),
+        saveActionsConfig: (cfg) => ipcRenderer.invoke('actions:save-config', cfg),
+        onActionProgress: (cb) => subscribeChannel('actions:progress', cb),
+      }
+    : {}),
 });
