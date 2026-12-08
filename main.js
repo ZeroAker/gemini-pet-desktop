@@ -30,7 +30,9 @@ let visionService = null;
 let actionsService = null;
 let saveBoundsTimer = null;
 let proactiveWatchTimer = null;
+let streamPollTimer = null;
 let isProactiveTickRunning = false;
+let isStreamPollRunning = false;
 let lastProactiveEvalAt = 0;
 let lastProactiveWinKey = '';
 let lastObservedWinKey = '';
@@ -1027,12 +1029,46 @@ ipcMain.handle('actions:save-config', (event, cfg) => {
   return actionsService.updateActionsConfig(cfg);
 });
 
+async function runStreamEventPoll() {
+  if (isStreamPollRunning || isSetupMode || isExpandedState || !visionService) return;
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const cfg = visionService.getVisionConfig();
+  if (!cfg.proactiveEnabled) return;
+
+  try {
+    if (powerMonitor.getSystemIdleTime() >= 300) return;
+  } catch {
+    // ignore
+  }
+
+  isStreamPollRunning = true;
+  try {
+    const windowStaySec = lastWinChangedAt > 0 ? (Date.now() - lastWinChangedAt) / 1000 : 0;
+    const polled = await visionService.pollStreamEvent({ windowStaySec });
+    if (polled && polled.event && polled.event.should_react && polled.event.summary) {
+      lastProactiveEvalAt = Date.now();
+      if (mainWindow && !mainWindow.isDestroyed() && !isSetupMode) {
+        mainWindow.webContents.send('vision:proactive-candidate', polled.event);
+      }
+    }
+  } catch {
+    // keep silent on transient errors
+  } finally {
+    isStreamPollRunning = false;
+  }
+}
+
 async function runProactiveWatchTick() {
   if (isProactiveTickRunning || isSetupMode || isExpandedState || !visionService) return;
   if (!mainWindow || mainWindow.isDestroyed()) return;
 
   const cfg = visionService.getVisionConfig();
   if (!cfg.proactiveEnabled) return;
+
+  // Defer to 2-Stage Stream Watcher when active (prevents duplicate reactions)
+  if (typeof visionService.isStreamWatcherActive === 'function' && visionService.isStreamWatcherActive()) {
+    return;
+  }
 
   try {
     if (powerMonitor.getSystemIdleTime() >= 300) return;
@@ -1085,6 +1121,10 @@ app.on('before-quit', () => {
   if (proactiveWatchTimer) {
     clearInterval(proactiveWatchTimer);
     proactiveWatchTimer = null;
+  }
+  if (streamPollTimer) {
+    clearInterval(streamPollTimer);
+    streamPollTimer = null;
   }
   if (visionService && typeof visionService.stop === 'function') {
     visionService.stop();
@@ -1159,6 +1199,9 @@ app.whenReady().then(() => {
   proactiveWatchTimer = setInterval(() => {
     runProactiveWatchTick().catch(() => {});
   }, 10000);
+  streamPollTimer = setInterval(() => {
+    runStreamEventPoll().catch(() => {});
+  }, 2500);
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {

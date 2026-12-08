@@ -1108,10 +1108,11 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow, docum
     saveConfig(configToPersist);
 
     if (sanitized.proactiveEnabled) {
-      // Pre-warm GPU Vision Sidecar in background when proactive vision is enabled
-      gpuSidecar.ensureRunning().catch(() => {});
+      // Pre-warm GPU Vision Sidecar and activate 2-Stage Stream Watcher in background
+      syncStreamWatcher(true).catch(() => {});
     } else {
-      // Release sidecar resources immediately when proactive vision is turned off
+      // Pause stream watcher and release sidecar resources when proactive vision is turned off
+      syncStreamWatcher(false).catch(() => {});
       gpuSidecar.stop();
     }
     return {
@@ -1414,11 +1415,106 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow, docum
     }
   }
 
+  let streamWatcherActiveFlag = false;
+
+  async function syncStreamWatcher(active) {
+    const config = getVisionConfig();
+    const shouldRun = Boolean(active && config.proactiveEnabled);
+    if (!shouldRun) {
+      streamWatcherActiveFlag = false;
+      const healthy = await gpuSidecar.isHealthy(400);
+      if (healthy) {
+        await gpuSidecar.postJson('/v1/vision/stream/sync', { active: false }, 2000).catch(() => {});
+      }
+      return { ok: true, active: false };
+    }
+    const dims = RESOLUTION_PRESETS[config.resolution] || RESOLUTION_PRESETS['1440p'];
+    const vlmPromptsLoaded = ensureAndLoadVlmPromptsFile();
+    const res = await gpuSidecar.postJson(
+      '/v1/vision/stream/sync',
+      {
+        active: true,
+        sensitivity: config.proactiveSensitivity,
+        max_width: dims.width,
+        max_height: dims.height,
+        crop_mode: config.cropMode,
+        privacy_keywords: config.privacyKeywords,
+        app_hints: config.appHints,
+        vlm_prompts: vlmPromptsLoaded.data,
+        ollama_url: config.ollamaUrl,
+        model: config.model,
+      },
+      5000
+    );
+    streamWatcherActiveFlag = Boolean(res && res.ok && res.active);
+    return res;
+  }
+
+  async function pollStreamEvent(options = {}) {
+    const config = getVisionConfig();
+    if (!config.proactiveEnabled) {
+      streamWatcherActiveFlag = false;
+      return { ok: true, active: false, event: null };
+    }
+    const healthy = await gpuSidecar.isHealthy(400);
+    if (!healthy) {
+      streamWatcherActiveFlag = false;
+      return { ok: false, active: false, event: null };
+    }
+    const res = await gpuSidecar.postJson('/v1/vision/stream/poll', {}, 1500);
+    if (!res || !res.ok) {
+      streamWatcherActiveFlag = false;
+      return { ok: false, active: false, event: null };
+    }
+    streamWatcherActiveFlag = Boolean(res.active);
+    const ev = res.event;
+    if (!ev || !ev.summary) {
+      return { ok: true, active: streamWatcherActiveFlag, event: null };
+    }
+
+    const identity = ev.app_identity || ev.app_title || '';
+    const keywords = normalizeKeywords(ev.keywords, identity);
+    const continuityInfo = evaluateTaskContinuity(keywords, identity, options.windowStaySec);
+    const recentMemory = getRecentMemorySnapshot();
+    recordObservation(identity, ev.summary || '', keywords);
+    return {
+      ok: true,
+      active: streamWatcherActiveFlag,
+      event: {
+        ok: true,
+        source: 'stream_2stage',
+        should_react: Boolean(ev.should_react),
+        scout_event: ev.scout_event || '',
+        scout_reason: ev.scout_reason || '',
+        sensitivity: config.proactiveSensitivity,
+        app_title: ev.app_title || '',
+        app_identity: identity,
+        process_name: ev.process_name || '',
+        visible_evidence: Array.isArray(ev.visible_evidence)
+          ? ev.visible_evidence.filter((e) => typeof e === 'string' && e.trim()).slice(0, 4)
+          : [],
+        summary: ev.summary || '',
+        keywords,
+        continuity: continuityInfo.continuity,
+        matched_keywords: continuityInfo.matched_keywords,
+        returned_after_sec: continuityInfo.returned_after_sec,
+        mood_hint: ev.mood_hint || 'caring',
+        stay_sec: continuityInfo.stay_sec,
+        recent_memory: recentMemory,
+        elapsed_ms: ev.elapsed_ms || 0,
+      },
+    };
+  }
+
+  function isStreamWatcherActive() {
+    return streamWatcherActiveFlag;
+  }
+
   // Ensure local vision-app-hints.json exists on startup & pre-warm GPU Vision Sidecar if enabled
   try {
     const startupCfg = getVisionConfig();
     if (startupCfg.proactiveEnabled) {
-      gpuSidecar.ensureRunning().catch(() => {});
+      syncStreamWatcher(true).catch(() => {});
     }
   } catch {
     // ignore startup init errors
@@ -1436,6 +1532,9 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow, docum
     captureScreenContext,
     checkForegroundWindow,
     evaluateProactiveScreen,
+    syncStreamWatcher,
+    pollStreamEvent,
+    isStreamWatcherActive,
     stop,
   };
 }
