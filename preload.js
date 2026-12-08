@@ -43,6 +43,7 @@ contextBridge.exposeInMainWorld('electronPet', {
   openPetStyleFile: () => ipcRenderer.invoke('vision:open-pet-style-file'),
   getPetStylePrompt: () => ipcRenderer.invoke('vision:get-pet-style-prompt'),
   testProactiveVision: () => ipcRenderer.invoke('vision:test-proactive'),
+  generateLocalScreenReaction: (payload) => ipcRenderer.invoke('vision:local-react', payload || {}),
   onProactiveVisionCandidate: (cb) => subscribeChannel('vision:proactive-candidate', cb),
   onVisionConfigUpdated: (cb) => subscribeChannel('vision:config-updated', cb),
   ...(DESKTOP_CONTROL_ENABLED

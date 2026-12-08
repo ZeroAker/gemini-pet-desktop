@@ -995,6 +995,14 @@ ipcMain.handle('vision:test-proactive', (event) => {
   return visionService.evaluateProactiveScreen({ force: true, windowStaySec: realStaySec });
 });
 
+ipcMain.handle('vision:local-react', (event, payload) => {
+  if (!assertTrustedIpcSender(event)) {
+    throw new Error('未授權的 IPC 呼叫來源');
+  }
+  if (!visionService) return { ok: false, should_react: false, error: '視覺服務尚未初始化' };
+  return visionService.generateLocalScreenReaction(payload || {});
+});
+
 ipcMain.handle('actions:execute', (event, actions) => {
   if (!assertTrustedIpcSender(event)) {
     throw new Error('未授權的 IPC 呼叫來源');
@@ -1030,7 +1038,7 @@ ipcMain.handle('actions:save-config', (event, cfg) => {
 });
 
 async function runStreamEventPoll() {
-  if (isStreamPollRunning || isSetupMode || isExpandedState || !visionService) return;
+  if (isStreamPollRunning || isQuitting || isSetupMode || isExpandedState || !visionService) return;
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const cfg = visionService.getVisionConfig();
   if (!cfg.proactiveEnabled) return;
@@ -1042,9 +1050,11 @@ async function runStreamEventPoll() {
   }
 
   isStreamPollRunning = true;
+  let shouldRearmImmediately = false;
   try {
     const windowStaySec = lastWinChangedAt > 0 ? (Date.now() - lastWinChangedAt) / 1000 : 0;
-    const polled = await visionService.pollStreamEvent({ windowStaySec });
+    const polled = await visionService.pollStreamEvent({ windowStaySec, waitSec: 12 });
+    shouldRearmImmediately = Boolean(polled && polled.ok && polled.active);
     if (polled && polled.event && polled.event.should_react && polled.event.summary) {
       lastProactiveEvalAt = Date.now();
       if (mainWindow && !mainWindow.isDestroyed() && !isSetupMode) {
@@ -1055,6 +1065,12 @@ async function runStreamEventPoll() {
     // keep silent on transient errors
   } finally {
     isStreamPollRunning = false;
+    // Immediately re-arm Long-Poll when stream watcher is active (<5ms delivery; no busy-loop when idle)
+    if (shouldRearmImmediately && !isQuitting && visionService && visionService.getVisionConfig().proactiveEnabled) {
+      setTimeout(() => {
+        runStreamEventPoll().catch(() => {});
+      }, 80);
+    }
   }
 }
 

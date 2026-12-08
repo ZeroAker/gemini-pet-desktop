@@ -267,6 +267,7 @@ const DEFAULT_VISION_CONFIG = Object.freeze({
   model: 'qwen3.5:9b',
   resolution: '1440p',
   cropMode: 'active_window',
+  reactionModel: 'balanced',
   allowCloudFallback: false,
   proactiveEnabled: false,
   proactiveCooldownSec: 120,
@@ -387,6 +388,10 @@ function sanitizeVisionConfig(raw, documentsDir) {
   const rawCrop = typeof src.cropMode === 'string' ? src.cropMode.trim().toLowerCase() : '';
   const cropMode = rawCrop === 'full_monitor' ? 'full_monitor' : 'active_window';
 
+  const rawReactionModel = typeof src.reactionModel === 'string' ? src.reactionModel.trim().toLowerCase() : '';
+  const reactionModel =
+    rawReactionModel === 'fast' || rawReactionModel === 'local' ? rawReactionModel : 'balanced';
+
   const appHintsFilePath = resolveAppHintsFilePath(src.appHintsFilePath, documentsDir);
   const appHints = sanitizeAppHints(src.appHints);
 
@@ -395,6 +400,7 @@ function sanitizeVisionConfig(raw, documentsDir) {
     model,
     resolution,
     cropMode,
+    reactionModel,
     allowCloudFallback: Boolean(src.allowCloudFallback),
     proactiveEnabled: Boolean(src.proactiveEnabled),
     proactiveCooldownSec,
@@ -1461,7 +1467,12 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow, docum
       streamWatcherActiveFlag = false;
       return { ok: false, active: false, event: null };
     }
-    const res = await gpuSidecar.postJson('/v1/vision/stream/poll', {}, 1500);
+    const waitSec = typeof options.waitSec === 'number' ? options.waitSec : 12;
+    const res = await gpuSidecar.postJson(
+      '/v1/vision/stream/wait',
+      { timeout_sec: waitSec },
+      Math.max(4000, Math.round((waitSec + 4) * 1000))
+    );
     if (!res || !res.ok) {
       streamWatcherActiveFlag = false;
       return { ok: false, active: false, event: null };
@@ -1506,6 +1517,129 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow, docum
     };
   }
 
+  async function generateLocalScreenReaction(payload = {}) {
+    const config = getVisionConfig();
+    const styleLoaded = ensureAndLoadPetStyleFile();
+    const styleObj = (payload && typeof payload.style_override === 'object' && payload.style_override) || styleLoaded.data || {};
+    const cantoneseRule =
+      typeof styleObj.cantonese_style_rule === 'string' && styleObj.cantonese_style_rule.trim()
+        ? styleObj.cantonese_style_rule.trim().slice(0, 1800)
+        : '請用地道自然、口語化嘅香港廣東話（繁體中文）講一句 35 字以內嘅親切或輕微吐槽短反應。';
+    const extraRule =
+      typeof styleObj.screen_reaction_extra_rule === 'string' && styleObj.screen_reaction_extra_rule.trim()
+        ? styleObj.screen_reaction_extra_rule.trim().slice(0, 600)
+        : '';
+
+    const evidence = Array.isArray(payload.visible_evidence)
+      ? payload.visible_evidence.filter((e) => typeof e === 'string' && e.trim()).slice(0, 4)
+      : [];
+    const recentMem = Array.isArray(payload.recent_memory)
+      ? payload.recent_memory
+          .slice(-3)
+          .map((m) => (m && m.reply ? `- 我上次講過：「${String(m.reply).slice(0, 80)}」` : ''))
+          .filter(Boolean)
+      : [];
+
+    const sysPrompt = [
+      '你係主人電腦桌面上嘅 AI 桌寵，啱啱望到主人電腦畫面嘅結構化摘要，請即刻喺頭頂彈出一句自然地道嘅香港廣東話短反應（35 字以內）。',
+      cantoneseRule,
+      extraRule,
+      '只可根據提供嘅畫面實證與摘要作反應，絕不可捏造冇出現嘅事，亦唔好重複自己上次講過嘅話。',
+      '嚴格只輸出 JSON：{"should_react": true或false, "reply": "35字內自然香港廣東話", "emotion": "idle|happy|thinking|sleepy|caring"}',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const userText = [
+      payload.app_identity ? `程式／遊戲：${String(payload.app_identity).slice(0, 120)}` : '',
+      evidence.length > 0 ? `畫面實證：\n- ${evidence.join('\n- ')}` : '',
+      `摘要：${String(payload.summary || '').slice(0, 450)}`,
+      recentMem.length > 0 ? `避免重複：\n${recentMem.join('\n')}` : '',
+      payload.force ? '（今次係手動測試，請務必設 should_react=true）' : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const startedAt = Date.now();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    const schema = {
+      type: 'object',
+      properties: {
+        should_react: { type: 'boolean' },
+        reply: { type: 'string' },
+        emotion: { type: 'string', enum: ['idle', 'happy', 'thinking', 'sleepy', 'caring'] },
+      },
+      required: ['should_react', 'reply', 'emotion'],
+    };
+
+    try {
+      const makeBody = (includeThink) => ({
+        model: config.model,
+        stream: false,
+        keep_alive: '30m',
+        format: schema,
+        ...(includeThink ? { think: false } : {}),
+        options: { temperature: 0.7, num_predict: 120 },
+        messages: [
+          { role: 'system', content: sysPrompt },
+          { role: 'user', content: userText },
+        ],
+      });
+
+      let res = await fetch(`${config.ollamaUrl}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify(makeBody(true)),
+      });
+      if (res.status === 400) {
+        const errText = await res.text().catch(() => '');
+        if (/think/i.test(errText)) {
+          res = await fetch(`${config.ollamaUrl}/api/chat`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body: JSON.stringify(makeBody(false)),
+          });
+        } else {
+          return { ok: false, should_react: false, error: `Ollama 400: ${errText.slice(0, 120)}` };
+        }
+      }
+      if (!res.ok) {
+        return { ok: false, should_react: false, error: `Ollama HTTP ${res.status}` };
+      }
+      const data = await res.json();
+      const rawContent = String(data?.message?.content || '')
+        .replace(/<think>[\s\S]*?<\/think>/gi, '')
+        .trim();
+      const match = rawContent.match(/\{[\s\S]*\}/);
+      if (!match) {
+        return { ok: false, should_react: false, error: '本機模型未回傳合法 JSON' };
+      }
+      const parsed = JSON.parse(match[0]);
+      const reply = typeof parsed.reply === 'string' ? parsed.reply.trim().slice(0, 100) : '';
+      const validEmotions = ['idle', 'happy', 'thinking', 'sleepy', 'caring'];
+      const emotion = validEmotions.includes(parsed.emotion) ? parsed.emotion : 'idle';
+      return {
+        ok: true,
+        should_react: Boolean(parsed.should_react) && reply.length > 0,
+        reply,
+        emotion,
+        sticker: null,
+        elapsed_ms: Date.now() - startedAt,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        should_react: false,
+        error: err && err.name === 'AbortError' ? '本機反應逾時' : (err?.message || String(err)),
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   function isStreamWatcherActive() {
     return streamWatcherActiveFlag;
   }
@@ -1532,6 +1666,7 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow, docum
     captureScreenContext,
     checkForegroundWindow,
     evaluateProactiveScreen,
+    generateLocalScreenReaction,
     syncStreamWatcher,
     pollStreamEvent,
     isStreamWatcherActive,
