@@ -57,6 +57,7 @@ function createGpuVisionSidecar(options = {}) {
   const port = Number(options.port) || DEFAULT_SIDECAR_PORT;
   const getAppHintsFilePath = typeof options.getAppHintsFilePath === 'function' ? options.getAppHintsFilePath : null;
   const getVlmPromptsFilePath = typeof options.getVlmPromptsFilePath === 'function' ? options.getVlmPromptsFilePath : null;
+  const getWorkspaceDir = typeof options.getWorkspaceDir === 'function' ? options.getWorkspaceDir : null;
   const baseUrl = `http://${host}:${port}`;
 
   let childProc = null;
@@ -96,6 +97,9 @@ function createGpuVisionSidecar(options = {}) {
       const pythonExe = resolvePythonExecutable(sidecarDir);
       const hintsFilePath = getAppHintsFilePath ? String(getAppHintsFilePath() || '').trim() : '';
       const vlmPromptsFilePath = getVlmPromptsFilePath ? String(getVlmPromptsFilePath() || '').trim() : '';
+      const workspaceDir = getWorkspaceDir
+        ? String(getWorkspaceDir() || '').trim()
+        : (hintsFilePath ? path.dirname(hintsFilePath) : '');
       const args = ['server.py', '--parent-pid', String(process.pid), '--port', String(port)];
       if (hintsFilePath) {
         args.push('--app-hints-file', hintsFilePath);
@@ -103,10 +107,14 @@ function createGpuVisionSidecar(options = {}) {
       if (vlmPromptsFilePath) {
         args.push('--vlm-prompts-file', vlmPromptsFilePath);
       }
+      if (workspaceDir) {
+        args.push('--workspace-dir', workspaceDir);
+      }
       const spawnEnv = {
         ...process.env,
         ...(hintsFilePath ? { VISION_APP_HINTS_FILE: hintsFilePath } : {}),
         ...(vlmPromptsFilePath ? { VISION_VLM_PROMPTS_FILE: vlmPromptsFilePath } : {}),
+        ...(workspaceDir ? { VISION_WORKSPACE_DIR: workspaceDir } : {}),
       };
 
       try {
@@ -168,7 +176,7 @@ function createGpuVisionSidecar(options = {}) {
     }
   }
 
-  async function postJson(endpointPath, body, timeoutMs = 15000) {
+  async function postJson(endpointPath, body, timeoutMs = 25000) {
     const ready = await ensureRunning();
     if (!ready.ok) {
       return { ok: false, sidecarUnavailable: true, error: ready.error };

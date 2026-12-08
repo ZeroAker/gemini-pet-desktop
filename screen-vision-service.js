@@ -794,6 +794,7 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow, docum
   const gpuSidecar = createGpuVisionSidecar({
     getAppHintsFilePath: () => ensureAndLoadAppHintsFile(getConfig()).filePath,
     getVlmPromptsFilePath: () => ensureAndLoadVlmPromptsFile().filePath,
+    getWorkspaceDir: () => path.dirname(ensureAndLoadAppHintsFile(getConfig()).filePath),
   });
 
   let vlmPromptsCache = {
