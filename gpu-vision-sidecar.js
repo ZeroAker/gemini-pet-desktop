@@ -11,8 +11,6 @@ function resolveSidecarDir() {
     process.env.GPU_VISION_SIDECAR_DIR,
     process.resourcesPath ? path.join(process.resourcesPath, 'sidecar') : '',
     path.join(__dirname, 'sidecar'),
-    path.join(__dirname, '..', 'gemini-pet-bff', 'sidecar'),
-    path.join(os.homedir(), 'Workspace', 'gemini-pet-bff', 'sidecar'),
   ].filter(Boolean);
 
   for (const dir of candidates) {
@@ -28,20 +26,28 @@ function resolveSidecarDir() {
   return null;
 }
 
-function resolvePythonExecutable(sidecarDir) {
+function resolvePythonExecutable(sidecarDir, workspaceDir = '') {
+  const extVenvDir = workspaceDir ? path.join(workspaceDir, 'sidecar-venv') : '';
+  const legacyVenvDir = path.join(os.homedir(), 'Workspace', 'gemini-pet-bff', 'sidecar', '.venv');
   const candidates = process.platform === 'win32'
     ? [
+        process.env.GPU_VISION_PYTHON,
         path.join(sidecarDir, '.venv', 'Scripts', 'python.exe'),
         path.join(sidecarDir, 'venv', 'Scripts', 'python.exe'),
+        extVenvDir ? path.join(extVenvDir, 'Scripts', 'python.exe') : '',
+        path.join(legacyVenvDir, 'Scripts', 'python.exe'),
         'python',
       ]
     : [
+        process.env.GPU_VISION_PYTHON,
         path.join(sidecarDir, '.venv', 'bin', 'python'),
         path.join(sidecarDir, 'venv', 'bin', 'python'),
+        extVenvDir ? path.join(extVenvDir, 'bin', 'python') : '',
+        path.join(legacyVenvDir, 'bin', 'python'),
         'python3',
       ];
 
-  for (const exe of candidates) {
+  for (const exe of candidates.filter(Boolean)) {
     if (exe === 'python' || exe === 'python3') return exe;
     try {
       if (fs.existsSync(exe)) return exe;
@@ -94,12 +100,12 @@ function createGpuVisionSidecar(options = {}) {
         return { ok: false, error: lastError };
       }
 
-      const pythonExe = resolvePythonExecutable(sidecarDir);
       const hintsFilePath = getAppHintsFilePath ? String(getAppHintsFilePath() || '').trim() : '';
       const vlmPromptsFilePath = getVlmPromptsFilePath ? String(getVlmPromptsFilePath() || '').trim() : '';
       const workspaceDir = getWorkspaceDir
         ? String(getWorkspaceDir() || '').trim()
         : (hintsFilePath ? path.dirname(hintsFilePath) : '');
+      const pythonExe = resolvePythonExecutable(sidecarDir, workspaceDir);
       const args = ['server.py', '--parent-pid', String(process.pid), '--port', String(port)];
       if (hintsFilePath) {
         args.push('--app-hints-file', hintsFilePath);

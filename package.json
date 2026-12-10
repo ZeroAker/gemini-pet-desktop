@@ -27,6 +27,22 @@
       "package.json",
       "assets/**/*"
     ],
+    "extraResources": [
+      {
+        "from": "sidecar",
+        "to": "sidecar",
+        "filter": [
+          "**/*",
+          "!.venv/**",
+          "!venv/**",
+          "!**/__pycache__/**",
+          "!**/*.pyc",
+          "!**/*.pyo",
+          "!**/*.log",
+          "!config/vision_settings.yaml"
+        ]
+      }
+    ],
     "win": {
       "target": [
         {

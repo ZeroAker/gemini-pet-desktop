@@ -1,0 +1,112 @@
+# Default template for Local GPU Screen Vision Sidecar.
+# Local customization is stored OUTSIDE the repo at:
+#   Documents\GeminiPetWorkspace\vision_settings.yaml
+# (Auto-copied from this template on first run; edits to that file hot-reload automatically.)
+
+server:
+  host: "127.0.0.1"
+  port: 8766
+
+capture:
+  backend: "auto"                # auto (bettercam DXGI -> mss) | bettercam | mss
+  monitor_index: 0
+  crop_mode: "active_window"     # active_window (recommended for privacy & sharpness) | full_monitor
+  proactive_max_width: 2560
+  proactive_max_height: 1440
+  detail_max_width: 2560
+  detail_max_height: 1440
+  jpeg_quality: 88
+  frame_diff_threshold: 1.8      # Skip proactive VLM if screen diff is below this value
+
+privacy:
+  block_if_any_visible: true     # Scan ALL visible windows on screen (not just foreground)
+  mask_private_windows: true     # In full_monitor mode, paint black boxes over mask_keywords windows
+  block_keywords:
+    - "1Password"
+    - "Bitwarden"
+    - "KeePass"
+    - "InPrivate"
+    - "Incognito"
+    - "無痕"
+    - "Password"
+    - "密碼"
+    - "Bank"
+    - "銀行"
+    - "HSBC"
+    - "PayMe"
+    - "Alipay"
+    - "轉數快"
+    - "Authenticator"
+    - "Credential"
+    - "Sign in"
+    - "登入"
+  block_processes:
+    - "1password.exe"
+    - "bitwarden.exe"
+    - "keepass.exe"
+    - "keepassxc.exe"
+    - "credentialuibroker.exe"
+  mask_keywords:
+    - "WhatsApp"
+    - "Telegram"
+    - "Signal"
+    - "LINE"
+    - "Gmail"
+    - "Outlook"
+
+vlm:
+  base_url: "http://127.0.0.1:11434"
+  model: "qwen3.5:9b"
+  think: false                   # Native Ollama think=false for Qwen3.5/Qwen4 (legacy prefill only for qwen3-vl)
+  keep_alive: "30m"
+  timeout_sec: 24.0
+  num_predict: 420
+
+# Per-app / per-game custom identity, tags, and VLM focus rules (auto hot-reloads on save!)
+app_hints:
+  - match_process: ["antigravity.exe"]
+    display_name: "Antigravity AI IDE"
+    tags: ["antigravity", "ai-coding"]
+    focus_prompt: >
+      This is Antigravity (an AI coding IDE, NOT VS Code — NEVER call it VS Code).
+      Do NOT describe generic editor layout or sidebar file trees.
+      Focus on the actual task, conversation topic, code changes, or terminal/error output visible on screen.
+
+  - match_process: ["wow.exe", "wowclassic.exe"]
+    match_path: ["_forever_"]
+    display_name: "魔獸世界：永恆版 (WoW Forever)"
+    tags: ["wow", "wow-classic"]
+    focus_prompt:
+      - "This is World of Warcraft Forever with modded UI (exact panel positions may shift slightly). NEVER describe generic HUD layout (action bars, icon count, dark visuals, or 'chat has Chinese text'). Pick ONLY the top 2-3 most interesting gameplay facts visible right now; never guess unreadable tiny text."
+      - "1) TARGET & COMBAT (lower-center target frame & center enemy nameplate): boss/mob name, level, golden elite or silver rare dragon, HP%, combat/casting ('正在引導')."
+      - "2) ZONE & SCENE (upper-right minimap header & optional dungeon map): exact zone name; identify dungeon, raid, open world, major city AFK/idling, flight path/taxi ride, or Auction House (browsing/selling prices)."
+      - "3) SURVIVAL & PARTY (left '隊伍'/party/raid frames, lower-center player frame, consumable reminder icons): solo vs 5-man/raid, low HP/mana, grayscale ghost/death/corpse run ('釋放靈魂') or wipe, and 0-count supplies (food/water/potions)."
+      - "4) HIGHLIGHTS (lower-right '即時輸出傷害'/'造成治療' meters, popups, lower-left chat): player's DPS/heal rank if readable, level-up, blue/purple loot or Need/Greed roll windows ('需求'/'貪婪'), rare-mob/threat alerts ('威脅警報'/'稀有怪'), crafted/looted items ('拾取'/'製造了'), or brief '[隊長]'/'[隊伍]' calls. NEVER transcribe private whispers."
+
+  - match_process: ["wow.exe"]
+    display_name: "魔獸世界：正式服 (WoW Retail)"
+    tags: ["wow", "wow-retail"]
+    focus_prompt:
+      - "This is World of Warcraft Retail with modded UI (exact panel positions may shift slightly). NEVER describe generic HUD layout (action bars, icon count, or 'chat has Chinese text'). Pick ONLY the top 2-3 most interesting gameplay facts visible right now; never guess unreadable tiny text."
+      - "1) TARGET & COMBAT (lower-center target frame & center enemy nameplate): boss/mob name, elite/rare status, HP%, combat/casting state."
+      - "2) MODE & SCENE (upper-right minimap header, right-side Mythic+ keystone timer/level/enemy forces, or raid boss timers): exact zone name; identify Mythic+ dungeon, raid, Delve, PvP, open world, Skyriding/flight path, major city AFK/idling, or Auction House (browsing/selling prices)."
+      - "3) SURVIVAL & PARTY (left party/raid frames, lower-center player frame, supply icons): solo vs group/raid, low HP/mana, grayscale ghost/death/corpse run ('釋放靈魂') or wipe, and 0-count consumables."
+      - "4) HIGHLIGHTS (lower-right '即時輸出傷害'/'造成治療' meters, popups, lower-left chat): player's DPS/heal rank if readable, level-up, epic loot or Need/Greed roll windows ('需求'/'貪婪'), achievement/Great Vault popups, quest objectives, or notable party/raid alerts. NEVER transcribe private whispers."
+
+  - match_process: ["htgame.exe"]
+    display_name: "異環 (Neverness to Everness / NTE)"
+    tags: ["nte", "異環", "action-rpg"]
+    focus_prompt: >
+      This is the urban open-world anime action RPG 異環 (Neverness to Everness / NTE).
+      NEVER describe generic HUD layout (like skill icons on bottom-right or character icons on the right).
+      Focus on meaningful gameplay moments: city exploration or driving a car, fighting anomalies/bosses or unleashing ultimates,
+      story dialogue/cutscenes (mention character name or plot point if visible), gacha/character/gear upgrade menus,
+      shop/property management, or quest objective text.
+
+  - match_process: ["chrome.exe", "msedge.exe", "firefox.exe"]
+    match_title: ["youtube"]
+    display_name: "YouTube"
+    tags: ["youtube", "video"]
+    focus_prompt: >
+      Focus on the exact video title, creator/channel, and what is happening in the video player.
+      Ignore browser tabs, address bar, or sidebar layout.

@@ -5,3 +5,11 @@ out/
 .env.*
 *.log
 .DS_Store
+
+# Python sidecar virtual environments, bytecode cache & local overrides
+sidecar/.venv/
+sidecar/venv/
+sidecar/config/vision_settings.yaml
+**/__pycache__/
+*.py[cod]
+*$py.class
