@@ -534,19 +534,24 @@ class VisionServiceContext:
                         else None
                     )
                 if ver_rois:
+                    comp_rois = {k: v for k, v in ver_rois.items() if k in ("DPS", "ALERT")} if wow_bridge_info else ver_rois
                     vlm_img_b64, vlm_w, vlm_h, wow_roi_slots = build_wow_composite_image(
                         img.raw_bgr,
-                        ver_rois,
-                        overview_max_width=min(1280, img.width),
-                        overview_max_height=min(720, img.height),
-                        jpeg_quality=max(90, self.settings.capture.jpeg_quality),
-                        use_hud_strip=bool(wow_profile.get("use_hud_strip", True)),
+                        comp_rois,
+                        overview_max_width=min(960 if wow_bridge_info else 1280, img.width),
+                        overview_max_height=min(540 if wow_bridge_info else 720, img.height),
+                        jpeg_quality=max(88, self.settings.capture.jpeg_quality),
+                        use_hud_strip=bool(wow_profile.get("use_hud_strip", True)) and bool(comp_rois),
                         party_info=wow_party_info,
                     )
             few_shots = (
-                self.wow_samples.select_few_shot(wow_version, int(wow_profile.get("max_few_shot", 2)))
-                if wow_profile.get("use_few_shot", True)
-                else []
+                []
+                if wow_bridge_info
+                else (
+                    self.wow_samples.select_few_shot(wow_version, int(wow_profile.get("max_few_shot", 2)))
+                    if wow_profile.get("use_few_shot", True)
+                    else []
+                )
             )
             wow_few_shot_count = len(few_shots)
             frame_id = self.store_cached_frame(
@@ -748,19 +753,24 @@ class VisionServiceContext:
                         else None
                     )
                 if ver_rois:
+                    comp_rois = {k: v for k, v in ver_rois.items() if k in ("DPS", "ALERT")} if wow_bridge_info else ver_rois
                     vlm_img_b64, vlm_w, vlm_h, wow_roi_slots = build_wow_composite_image(
                         img.raw_bgr,
-                        ver_rois,
-                        overview_max_width=min(1152, img.width),
-                        overview_max_height=min(648, img.height),
-                        jpeg_quality=max(90, self.settings.capture.jpeg_quality),
-                        use_hud_strip=bool(wow_profile.get("use_hud_strip", True)),
+                        comp_rois,
+                        overview_max_width=min(960 if wow_bridge_info else 1152, img.width),
+                        overview_max_height=min(540 if wow_bridge_info else 648, img.height),
+                        jpeg_quality=max(88, self.settings.capture.jpeg_quality),
+                        use_hud_strip=bool(wow_profile.get("use_hud_strip", True)) and bool(comp_rois),
                         party_info=wow_party_info,
                     )
             few_shots = (
-                self.wow_samples.select_few_shot(wow_version, int(wow_profile.get("max_few_shot", 2)))
-                if wow_profile.get("use_few_shot", True)
-                else []
+                []
+                if wow_bridge_info
+                else (
+                    self.wow_samples.select_few_shot(wow_version, int(wow_profile.get("max_few_shot", 2)))
+                    if wow_profile.get("use_few_shot", True)
+                    else []
+                )
             )
             wow_few_shot_count = len(few_shots)
             frame_id = self.store_cached_frame(

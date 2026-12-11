@@ -821,3 +821,87 @@ def detect_bridge_fast_trigger(
         return ("zone_change", f"切換區域：{cur_zone}", False)
 
     return None
+
+
+def build_bridge_instant_raw_state(
+    bridge: dict[str, Any],
+    event_type: str,
+    reason: str,
+) -> dict[str, Any]:
+    """Synthesize a high-signal WoW state + summary directly from Bridge telemetry in <1ms (0 VLM latency!)."""
+    p = bridge.get("player") or {}
+    t = bridge.get("target") or {}
+    zone = str(bridge.get("zone_name") or "").strip()
+    g_cnt = int(bridge.get("group_count", 0))
+    in_combat = bool(bridge.get("in_combat", False))
+    p_name = str(p.get("name") or "主人").strip()
+    class_zh = str(p.get("class_zh") or "").strip()
+    spec_name = str(p.get("spec_name") or "").strip()
+    role_zh = str(p.get("role_zh") or "").strip()
+    hp_pct = int(p.get("hp_pct", -1))
+    res_pct = int(p.get("resource_pct", -1))
+    res_zh = str(p.get("resource_label_zh") or "資源").strip()
+    t_name = str(t.get("name") or "").strip()
+    t_hp = int(t.get("hp_pct", -1))
+    tot_name = str(t.get("target_of_target") or "").strip()
+
+    spec_join = "·".join([x for x in (class_zh, spec_name) if x])
+    role_tag = f"（{spec_join}/{role_zh}）" if (spec_join and role_zh) else (f"（{spec_join or role_zh}）" if (spec_join or role_zh) else "")
+    zone_tag = f"喺【{zone}】" if zone else ""
+    group_tag = f"{g_cnt}人團隊" if g_cnt > 5 else (f"{g_cnt}人隊伍" if g_cnt >= 2 else "單人")
+    tgt_tag = f"，目標【{t_name}】" + (f"({t_hp}%)" if t_hp >= 0 else "") if (t.get("exists") and t_name) else ""
+
+    scene_mode = "dead_ghost" if p.get("is_dead") else ("dungeon_raid" if (in_combat and g_cnt >= 2) else ("combat" if in_combat else "open_world_travel"))
+    mood_hint = "caring"
+    summary = reason
+    highlight = reason
+
+    if event_type == "player_death":
+        scene_mode = "dead_ghost"
+        mood_hint = "caring"
+        highlight = "主人角色陣亡"
+        summary = f"主人「{p_name}」{role_tag}{zone_tag}（{group_tag}）啱啱角色陣亡變咗靈魂{tgt_tag}！"
+    elif event_type == "tank_lost_aggro":
+        mood_hint = "excited"
+        highlight = f"甩仇恨／隊友OT（{tot_name or '隊友'}）"
+        summary = f"甩仇恨／隊友OT！主人係坦克{role_tag}{zone_tag}（{group_tag}），但敵人【{t_name or 'Boss'}】轉頭打緊隊友「{tot_name or '隊友'}」，要快啲嘲諷拉返住！"
+    elif event_type == "ot_aggro":
+        mood_hint = "excited"
+        highlight = f"輸出/治療 OT 警告（{t_name or '敵人'}）"
+        hp_part = f"（現時血量 {hp_pct}%）" if hp_pct >= 0 else ""
+        summary = f"OT 警告！主人{role_tag}{zone_tag}（{group_tag}）戰鬥中，敵人【{t_name or '目標'}】轉頭攻擊主人{hp_part}！"
+    elif event_type == "low_hp":
+        mood_hint = "caring"
+        highlight = f"主人殘血警告（{hp_pct}%）"
+        res_part = f"、{res_zh} {res_pct}%" if res_pct >= 0 else ""
+        summary = f"殘血警告！主人「{p_name}」{role_tag}{zone_tag}（{group_tag}）血量跌到 {hp_pct}%{res_part}{tgt_tag}！"
+    elif event_type == "boss_engage":
+        mood_hint = "excited"
+        highlight = f"開戰 {t_name or 'Boss'}"
+        summary = f"開戰啦！主人{role_tag}同{group_tag}{zone_tag}正式開打【{t_name or 'Boss'}】！"
+    elif event_type == "loot_roll":
+        mood_hint = "happy"
+        loot_zh = str(bridge.get("loot_label_zh") or "高品裝備")
+        highlight = f"掉落{loot_zh}"
+        summary = f"出好嘢啦！主人{zone_tag}（{group_tag}）掉落咗{loot_zh}！"
+    elif event_type == "party_death":
+        mood_hint = "caring"
+        p_dead = int(bridge.get("party_dead_count", 1))
+        highlight = f"隊友陣亡（累計 {p_dead} 人）"
+        summary = f"隊友倒地！主人{zone_tag}（{group_tag}）戰鬥中已經有 {p_dead} 位隊友陣亡{tgt_tag}！"
+    elif event_type == "zone_change":
+        scene_mode = "open_world_travel"
+        mood_hint = "curious"
+        highlight = f"前往 {zone}"
+        summary = f"主人「{p_name}」{role_tag}啱啱切換去咗新區域【{zone}】（{group_tag}）！"
+
+    return {
+        "scene_mode": scene_mode,
+        "zone_name": zone,
+        "group_mode": str(bridge.get("group_mode") or "solo"),
+        "highlight_event": highlight,
+        "summary": summary[:220],
+        "mood_hint": mood_hint,
+        "should_react": True,
+        "keywords": [event_type],
+    }

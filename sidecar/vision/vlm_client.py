@@ -650,8 +650,8 @@ class LocalVlmClient:
             user_text=user_text,
             img_b64=img_b64,
             schema=WOW_PROACTIVE_SCHEMA if proactive else WOW_CAPTURE_SCHEMA,
-            few_shot_messages=few_shot_msgs if few_shot_msgs else None,
-            num_predict_override=480,
+            few_shot_messages=few_shot_msgs if (few_shot_msgs and not (bridge_info and bridge_info.get("ok"))) else None,
+            num_predict_override=280 if (bridge_info and bridge_info.get("ok")) else 480,
             ollama_url_override=ollama_url,
             model_override=model,
         )

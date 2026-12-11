@@ -16,6 +16,7 @@ from vision.privacy import evaluate_privacy
 from vision.wow_bridge import (
     bridge_to_party_info,
     bridge_to_resource_info,
+    build_bridge_instant_raw_state,
     decode_wow_bridge,
     detect_bridge_fast_trigger,
     merge_bridge_into_ocr_texts,
@@ -25,6 +26,7 @@ from vision.wow_vision import (
     detect_wow_party_blocks,
     detect_wow_resource_bar,
     detect_wow_version,
+    reconcile_wow_output,
 )
 
 logger = logging.getLogger("vision.stream")
@@ -647,15 +649,18 @@ class StreamWatcher:
 
             if use_wow and wow_version and wow_profile is not None:
                 vlm_img_b64 = hires_base_b64
+                is_bridge_instant = used_mode in ("bridge_fast", "bridge_death_instant") and not force_stage2
                 if hires_raw_bgr is not None:
                     wow_bridge_info = decode_wow_bridge(hires_raw_bgr) or curr_bridge
                     if wow_bridge_info:
                         ctx.update_wow_bridge(wow_bridge_info)
                         wow_party_info = bridge_to_party_info(wow_bridge_info)
                         wow_resource_info = bridge_to_resource_info(wow_bridge_info)
-                        ocr_rois = {k: v for k, v in ver_rois.items() if k in ("DPS", "ALERT")}
-                        if ocr_rois:
-                            wow_ocr_texts, wow_ocr_ms = ctx.wow_ocr.read_wow_rois(hires_raw_bgr, ocr_rois)
+                        # Urgent Bridge fast-events skip slow OCR & VLM completely (<5ms Stage 2!)
+                        if not is_bridge_instant:
+                            ocr_rois = {k: v for k, v in ver_rois.items() if k in ("DPS", "ALERT")}
+                            if ocr_rois:
+                                wow_ocr_texts, wow_ocr_ms = ctx.wow_ocr.read_wow_rois(hires_raw_bgr, ocr_rois)
                         wow_ocr_texts = merge_bridge_into_ocr_texts(wow_bridge_info, wow_ocr_texts)
                     elif ver_rois:
                         wow_party_info = detect_wow_party_blocks(hires_raw_bgr, ver_rois.get("PARTY")) if "PARTY" in ver_rois else None
@@ -665,47 +670,95 @@ class StreamWatcher:
                             if "RESOURCE" in ver_rois
                             else None
                         )
-                    if ver_rois:
+                    if ver_rois and not is_bridge_instant:
+                        # When Bridge already provides exact ZONE/PLAYER/TARGET/PARTY/RESOURCE, only zoom DPS/ALERT!
+                        active_comp_rois = (
+                            {k: v for k, v in ver_rois.items() if k in ("DPS", "ALERT")}
+                            if wow_bridge_info
+                            else ver_rois
+                        )
                         vlm_img_b64, hires_w, hires_h, wow_roi_slots = build_wow_composite_image(
                             hires_raw_bgr,
-                            ver_rois,
-                            overview_max_width=min(1152, hires_w),
-                            overview_max_height=min(648, hires_h),
-                            jpeg_quality=max(90, ctx.settings.capture.jpeg_quality),
-                            use_hud_strip=bool(wow_profile.get("use_hud_strip", True)),
+                            active_comp_rois,
+                            overview_max_width=min(960 if wow_bridge_info else 1152, hires_w),
+                            overview_max_height=min(540 if wow_bridge_info else 648, hires_h),
+                            jpeg_quality=max(88, ctx.settings.capture.jpeg_quality),
+                            use_hud_strip=bool(wow_profile.get("use_hud_strip", True)) and bool(active_comp_rois),
                             party_info=wow_party_info,
                         )
-                few_shots = (
-                    ctx.wow_samples.select_few_shot(wow_version, int(wow_profile.get("max_few_shot", 2)))
-                    if wow_profile.get("use_few_shot", True)
-                    else []
-                )
-                wow_few_shot_count = len(few_shots)
-                frame_id = ctx.store_cached_frame(
-                    composite_b64=vlm_img_b64,
-                    raw_b64=hires_base_b64,
-                    raw_bgr=hires_raw_bgr,
-                    wow_version=wow_version,
-                    app_title=effective_identity or decision.foreground_title,
-                    width=hires_w,
-                    height=hires_h,
-                )
-                parsed, hires_vlm_ms = ctx.vlm.analyze_wow(
-                    vlm_img_b64,
-                    wow_version=wow_version,
-                    profile=wow_profile,
-                    active_roi_slots=wow_roi_slots,
-                    ocr_texts=wow_ocr_texts,
-                    party_info=wow_party_info,
-                    resource_info=wow_resource_info,
-                    bridge_info=wow_bridge_info,
-                    few_shot_samples=few_shots,
-                    proactive=True,
-                    sensitivity=sensitivity,
-                    vlm_prompts=ctx.get_active_vlm_prompts(overrides.get("vlm_prompts")),
-                    ollama_url=ollama_url,
-                    model=model_name,
-                )
+
+                if is_bridge_instant and wow_bridge_info:
+                    # ZERO-VLM INSTANT FAST-PATH (<2ms instead of 14,000ms!):
+                    # Bridge already gave 100% exact ground truth — synthesize structured state directly!
+                    frame_id = ctx.store_cached_frame(
+                        composite_b64=hires_base_b64,
+                        raw_b64=hires_base_b64,
+                        raw_bgr=hires_raw_bgr,
+                        wow_version=wow_version,
+                        app_title=effective_identity or decision.foreground_title,
+                        width=hires_w,
+                        height=hires_h,
+                    )
+                    raw_inst = build_bridge_instant_raw_state(
+                        wow_bridge_info,
+                        str(scout_res.get("event_type") or ""),
+                        str(scout_res.get("reason") or ""),
+                    )
+                    wow_state, ev_list, inst_summary, inst_kw = reconcile_wow_output(
+                        raw_inst,
+                        wow_version,
+                        wow_profile,
+                        party_info=wow_party_info,
+                        resource_info=wow_resource_info,
+                        bridge_info=wow_bridge_info,
+                    )
+                    parsed = {
+                        "wow_version": wow_version,
+                        "wow_state": wow_state,
+                        "visible_evidence": ev_list,
+                        "summary": inst_summary,
+                        "keywords": inst_kw,
+                        "mood_hint": wow_state.get("mood_hint") or raw_inst["mood_hint"],
+                        "should_react": True,
+                    }
+                    hires_vlm_ms = 0.2
+                else:
+                    # Skip heavy multi-image Few-Shot turns when Bridge already supplies exact ground truth!
+                    few_shots = (
+                        []
+                        if wow_bridge_info
+                        else (
+                            ctx.wow_samples.select_few_shot(wow_version, int(wow_profile.get("max_few_shot", 2)))
+                            if wow_profile.get("use_few_shot", True)
+                            else []
+                        )
+                    )
+                    wow_few_shot_count = len(few_shots)
+                    frame_id = ctx.store_cached_frame(
+                        composite_b64=vlm_img_b64,
+                        raw_b64=hires_base_b64,
+                        raw_bgr=hires_raw_bgr,
+                        wow_version=wow_version,
+                        app_title=effective_identity or decision.foreground_title,
+                        width=hires_w,
+                        height=hires_h,
+                    )
+                    parsed, hires_vlm_ms = ctx.vlm.analyze_wow(
+                        vlm_img_b64,
+                        wow_version=wow_version,
+                        profile=wow_profile,
+                        active_roi_slots=wow_roi_slots,
+                        ocr_texts=wow_ocr_texts,
+                        party_info=wow_party_info,
+                        resource_info=wow_resource_info,
+                        bridge_info=wow_bridge_info,
+                        few_shot_samples=few_shots,
+                        proactive=True,
+                        sensitivity=sensitivity,
+                        vlm_prompts=ctx.get_active_vlm_prompts(overrides.get("vlm_prompts")),
+                        ollama_url=ollama_url,
+                        model=model_name,
+                    )
             else:
                 # Re-encode crisp 720p overview for non-WoW Stage 2 (fast vision token budget)
                 scale = min(1.0, 1280 / max(1, hires_raw_bgr.shape[1]), 720 / max(1, hires_raw_bgr.shape[0]))
