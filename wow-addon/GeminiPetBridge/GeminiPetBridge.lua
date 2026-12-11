@@ -60,11 +60,14 @@ local function bxor(a, b)
 end
 
 local function getPhysicalPixelUnit()
-    local _, screenH = GetPhysicalScreenSize()
-    if not screenH or screenH <= 0 then
-        screenH = 1080
+    local screenH = 1080
+    if type(GetPhysicalScreenSize) == "function" then
+        local ok, _, sh = pcall(GetPhysicalScreenSize)
+        if ok and type(sh) == "number" and sh > 0 then
+            screenH = sh
+        end
     end
-    local uiScale = UIParent:GetEffectiveScale()
+    local uiScale = (UIParent and UIParent.GetEffectiveScale) and UIParent:GetEffectiveScale() or 1.0
     if not uiScale or uiScale <= 0 then
         uiScale = 1.0
     end
@@ -256,7 +259,9 @@ local function updateBridge()
     local isDead     = safeBool(UnitIsDeadOrGhost("player"))
     local isMounted  = safeBool(IsMounted())
     local isAfk      = safeBool(UnitIsAFK("player"))
-    local isCasting  = safeStr(UnitCastingInfo("player")) ~= "" or safeStr(UnitChannelInfo("player")) ~= ""
+    local castName = (type(UnitCastingInfo) == "function") and safeStr(UnitCastingInfo("player")) or ""
+    local chanName = (type(UnitChannelInfo) == "function") and safeStr(UnitChannelInfo("player")) or ""
+    local isCasting  = castName ~= "" or chanName ~= ""
     local petExists  = safeBool(UnitExists("pet"))
     local tgtExists  = safeBool(UnitExists("target"))
     local tgtKind    = getTargetKindCode()

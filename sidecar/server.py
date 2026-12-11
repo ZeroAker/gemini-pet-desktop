@@ -14,6 +14,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs
 
 from vision.capture import GpuScreenCapturer
 from vision.config import (
@@ -33,6 +34,7 @@ from vision.wow_bridge import (
     bridge_to_party_info,
     bridge_to_resource_info,
     decode_wow_bridge,
+    decode_wow_bridge_with_diag,
     merge_bridge_into_ocr_texts,
 )
 from vision.wow_ocr import WinRtOcrWorker
@@ -133,10 +135,18 @@ class VisionServiceContext:
                 check_diff=False,
                 include_raw_bgr=True,
             )
-            bridge = decode_wow_bridge(img.raw_bgr)
+            bridge, diag = decode_wow_bridge_with_diag(img.raw_bgr)
             if bridge:
                 self.update_wow_bridge(bridge)
-                return {"ok": True, "bridge_active": True, "age_sec": 0.0, "telemetry": bridge}
+                return {"ok": True, "bridge_active": True, "age_sec": 0.0, "telemetry": bridge, "diag": diag}
+            return {
+                "ok": True,
+                "bridge_active": False,
+                "telemetry": cached,
+                "age_sec": round(age, 2) if cached else -1,
+                "note": "GeminiPetBridge addon not detected in top-left corner",
+                "diag": diag,
+            }
         except Exception as exc:
             logger.warning("On-demand telemetry refresh failed: %s", exc)
         return {"ok": True, "bridge_active": False, "telemetry": cached, "age_sec": round(age, 2) if cached else -1, "note": "GeminiPetBridge addon not detected in top-left corner"}
@@ -288,6 +298,9 @@ class VisionServiceContext:
             include_raw_bgr=True,
         )
         wow_ver = detect_wow_version(decision.foreground_process, decision.foreground_exe_path, decision.foreground_title)
+        bridge_info, bridge_diag = decode_wow_bridge_with_diag(img.raw_bgr) if img.raw_bgr is not None else (None, {"stage_failed": "no_raw_bgr"})
+        if bridge_info:
+            self.update_wow_bridge(bridge_info)
         frame_id = self.store_cached_frame(
             composite_b64=img.jpeg_b64,
             raw_b64=img.jpeg_b64,
@@ -305,6 +318,8 @@ class VisionServiceContext:
             "process_name": decision.foreground_process,
             "width": img.width,
             "height": img.height,
+            "bridge_info": bridge_info,
+            "bridge_diag": bridge_diag,
         }
 
     def handle_wow_preview_composite(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -325,7 +340,7 @@ class VisionServiceContext:
         tmp_profile = sanitize_wow_profile({"rois": {"forever": body.get("rois") or {}}})
         rois = tmp_profile["rois"]["forever"]
         use_strip = bool(body.get("use_hud_strip", True))
-        bridge_info = decode_wow_bridge(raw_bgr)
+        bridge_info, bridge_diag = decode_wow_bridge_with_diag(raw_bgr)
         if bridge_info:
             self.update_wow_bridge(bridge_info)
             party_info = bridge_to_party_info(bridge_info)
@@ -368,6 +383,7 @@ class VisionServiceContext:
             "party_debug_base64": party_debug_b64,
             "resource_info": resource_info,
             "bridge_info": bridge_info,
+            "bridge_diag": bridge_diag,
         }
 
     def record_log(self, entry: dict[str, Any]) -> None:
@@ -943,7 +959,17 @@ def make_handler(ctx: VisionServiceContext, server_ref: list[ThreadingHTTPServer
                 self._send_jpeg(cached["raw_jpeg"] if use_raw else cached["composite_jpeg"])
                 return
             if path_only == "/v1/vision/wow/telemetry":
+                qs = parse_qs(query_str)
                 force_ref = "refresh=1" in query_str
+                delay_sec = 0.0
+                if "delay" in qs and qs["delay"]:
+                    try:
+                        delay_sec = max(0.0, min(10.0, float(qs["delay"][0])))
+                    except ValueError:
+                        delay_sec = 0.0
+                if delay_sec > 0:
+                    time.sleep(delay_sec)
+                    force_ref = True
                 self._send_json(200, ctx.get_live_wow_telemetry(force_refresh=force_ref))
                 return
             if path_only == "/v1/vision/wow/profile":

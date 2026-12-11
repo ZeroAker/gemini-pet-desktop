@@ -8,7 +8,8 @@
     "start": "electron .",
     "dev": "electron .",
     "build:win": "electron-builder --win",
-    "dist": "electron-builder --win"
+    "dist": "electron-builder --win",
+    "install:wow-addon": "powershell -NoProfile -ExecutionPolicy Bypass -File wow-addon/install-wow-addon.ps1"
   },
   "build": {
     "appId": "com.gemini.pet.desktop",

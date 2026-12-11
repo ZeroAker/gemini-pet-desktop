@@ -90,106 +90,214 @@ def _read_native_status_bar_pct(
     return max(0, min(100, pct))
 
 
-def decode_wow_bridge(raw_bgr: np.ndarray | None) -> dict[str, Any] | None:
-    """Detect and decode GeminiPetBridge pixel telemetry from the top-left corner of a lossless frame (~0.05ms).
+def _find_bridge_header(raw_bgr: np.ndarray) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    """Locate the Magenta (Magic A) + Cyan (Magic B) header in the top-left corner.
 
-    Returns a verified telemetry dict if the Magic Header + XOR Checksum match, otherwise None.
+    Returns (geometry_dict_or_None, diag_dict).
     """
-    if raw_bgr is None or raw_bgr.ndim != 3:
-        return None
     h, w = raw_bgr.shape[:2]
-    if w < 200 or h < 24:
-        return None
-
-    # 1. Scan top-left corner (96x96 handles fullscreen AND windowed mode with title bar)
-    scan_h = min(h, 96)
-    scan_w = min(w, 96)
-    roi = raw_bgr[:scan_h, :scan_w]
+    diag: dict[str, Any] = {"frame_shape": [int(h), int(w)]}
+    scan_h = min(h, 160)
+    scan_w = min(w, 160)
+    roi = raw_bgr[:scan_h, :scan_w].astype(np.int16)
     b_ch = roi[:, :, 0]
     g_ch = roi[:, :, 1]
     r_ch = roi[:, :, 2]
 
-    # Magic A: Magenta (R>=235, G<=20, B>=235)
-    mag_mask = (r_ch >= 235) & (g_ch <= 20) & (b_ch >= 235)
+    # Sample a few top-left pixels for diagnostics even if Magic header isn't found
+    diag["top_left_px_rgb"] = [
+        [
+            int(raw_bgr[min(h - 1, y), min(w - 1, x), 2]),
+            int(raw_bgr[min(h - 1, y), min(w - 1, x), 1]),
+            int(raw_bgr[min(h - 1, y), min(w - 1, x), 0]),
+        ]
+        for (x, y) in [(1, 1), (2, 2), (6, 2), (10, 2), (14, 2)]
+    ]
+
+    # Chroma-tolerant Magic A (Magenta) + Magic B (Cyan) — survives Night Light / mild gamma / HDR
+    mag_mask = (r_ch >= 170) & (b_ch >= 140) & (g_ch <= 80) & ((r_ch - g_ch) >= 110) & ((b_ch - g_ch) >= 90)
+    cyan_mask_2d = (g_ch >= 160) & (b_ch >= 140) & (r_ch <= 80) & ((g_ch - r_ch) >= 100) & ((b_ch - r_ch) >= 90)
+
     mag_ys, mag_xs = np.where(mag_mask)
+    diag["mag_pixel_count"] = int(mag_ys.size)
     if mag_ys.size < 4:
-        return None
+        diag["stage_failed"] = "no_magenta"
+        return None, diag
 
-    # Find the top-leftmost Magenta block that is immediately followed on the right by Cyan (R<=20, G>=235, B>=235)
-    ox_i = int(np.min(mag_xs))
-    # Restrict to rows where ox_i is Magenta
-    col_mag_ys = np.where(mag_mask[:, ox_i])[0]
-    if col_mag_ys.size < 2:
-        return None
-    oy_i = int(col_mag_ys[0])
+    best_geom: dict[str, Any] | None = None
+    checked_starts: set[tuple[int, int]] = set()
+    unique_ys = np.unique(mag_ys)
+    for y_i in unique_ys:
+        row_mag = mag_mask[y_i]
+        xs = np.where(row_mag)[0]
+        if xs.size < 2:
+            continue
+        splits = np.where(np.diff(xs) > 1)[0] + 1
+        runs = np.split(xs, splits)
+        for run in runs:
+            if run.size < 2 or run.size > 20:
+                continue
+            rx0 = int(run[0])
+            rx1 = int(run[-1]) + 1
+            rmid_x = (rx0 + rx1 - 1) // 2
+            col_mag = mag_mask[:, rmid_x]
+            y0 = int(y_i)
+            while y0 > 0 and col_mag[y0 - 1]:
+                y0 -= 1
+            y1 = int(y_i) + 1
+            while y1 < scan_h and col_mag[y1]:
+                y1 += 1
+            mag_h = y1 - y0
+            if mag_h < 2 or mag_h > 20:
+                continue
+            key = (rx0, y0)
+            if key in checked_starts:
+                continue
+            checked_starts.add(key)
 
-    # Measure exact Magenta run width & height to auto-calibrate physical cell size (DPI/scale immune!)
-    row_slice = mag_mask[oy_i, ox_i:]
-    non_mag = np.where(~row_slice)[0]
-    if non_mag.size == 0:
-        return None
-    mag_w = int(non_mag[0])
-    if mag_w < 2 or mag_w > 16:
-        return None
+            # Re-measure horizontal Magenta & Cyan runs at vertical midpoint (immune to top/bottom AA!)
+            ymid = y0 + mag_h // 2
+            mid_mag = mag_mask[ymid, max(0, rx0 - 2) : min(scan_w, rx1 + 2)]
+            mid_mag_xs = np.where(mid_mag)[0] + max(0, rx0 - 2)
+            if mid_mag_xs.size < 2:
+                continue
+            m_x0 = int(mid_mag_xs[0])
+            m_x1 = int(mid_mag_xs[-1]) + 1
+            mag_w = m_x1 - m_x0
+            if mag_w < 2 or mag_w > 20:
+                continue
 
-    col_slice = mag_mask[oy_i:, ox_i]
-    non_mag_y = np.where(~col_slice)[0]
-    mag_h = int(non_mag_y[0]) if non_mag_y.size > 0 else mag_w
-    if mag_h < 2 or mag_h > 16:
-        return None
+            c_search_start = m_x1
+            c_search_end = min(w, m_x1 + 26)
+            if c_search_end <= c_search_start + 1:
+                continue
+            row_tail = raw_bgr[ymid, c_search_start:c_search_end].astype(np.int16)
+            c_mask = (
+                (row_tail[:, 1] >= 160)
+                & (row_tail[:, 0] >= 140)
+                & (row_tail[:, 2] <= 80)
+                & ((row_tail[:, 1] - row_tail[:, 2]) >= 100)
+                & ((row_tail[:, 0] - row_tail[:, 2]) >= 90)
+            )
+            c_rel = np.where(c_mask)[0]
+            if c_rel.size < 2 or int(c_rel[0]) > 3:
+                continue
+            c_splits = np.where(np.diff(c_rel) > 1)[0] + 1
+            c_run = np.split(c_rel, c_splits)[0]
+            if c_run.size < 2 or c_run.size > 20:
+                continue
+            c_x0 = c_search_start + int(c_run[0])
+            c_x1 = c_search_start + int(c_run[-1]) + 1
 
-    # Verify Magic B (Cyan) immediately right of Magic A
-    cy_mid = min(scan_h - 1, oy_i + mag_h // 2)
-    cyan_x0 = ox_i + mag_w
-    if cyan_x0 + 2 >= w:
-        return None
-    full_row = raw_bgr[oy_i + mag_h // 2, cyan_x0 : min(w, cyan_x0 + 24)]
-    cyan_mask = (full_row[:, 2] <= 20) & (full_row[:, 1] >= 235) & (full_row[:, 0] >= 235)
-    if not np.any(cyan_mask[:3]):
-        return None
-    first_cyan = int(np.where(cyan_mask)[0][0])
-    after_cyan = np.where(~cyan_mask[first_cyan:])[0]
-    cyan_w = int(after_cyan[0]) if after_cyan.size > 0 else mag_w
-    if cyan_w < 2 or cyan_w > 16:
-        return None
+            # Outer-span stride (c_x1 - m_x0)/2 is exact for sharp AND interior-blended boundaries;
+            # keep alternative strides (square cell_h, center-to-center) as fallback candidates.
+            outer_cell_w = 0.5 * float(c_x1 - m_x0)
+            mag_center_x = 0.5 * (float(m_x0) + float(m_x1 - 1))
+            cyan_center_x = 0.5 * (float(c_x0) + float(c_x1 - 1))
+            center_cell_w = cyan_center_x - mag_center_x
+            if outer_cell_w < 2.0 or outer_cell_w > 20.0:
+                continue
+            cell_h = float(mag_h)
+            best_geom = {
+                "ox": float(m_x0),
+                "oy": float(y0),
+                "cell_w": outer_cell_w,
+                "cell_h": cell_h,
+                "alt_geoms": [
+                    (float(m_x0), float(y0), outer_cell_w, cell_h),
+                    (float(m_x0), float(y0), cell_h, cell_h),
+                    (mag_center_x - 0.5 * center_cell_w, float(y0), center_cell_w, cell_h),
+                ],
+                "mag_box": [m_x0, y0, m_x1, y1],
+                "cyan_x": [c_x0, c_x1],
+            }
+            break
+        if best_geom is not None:
+            break
 
-    # Average Magic A + B width for subpixel-accurate cell stride
-    cell_w = 0.5 * (float(mag_w) + float(cyan_w))
-    cell_h = float(mag_h)
-    ox = float(ox_i)
-    oy = float(oy_i)
+    if best_geom is None:
+        diag["stage_failed"] = "no_cyan_after_magenta"
+        diag["cyan_pixel_count"] = int(np.sum(cyan_mask_2d))
+        return None, diag
 
-    # 2. Read Row 0 cells 2..7 and validate XOR Checksum
+    diag.update({k: v for k, v in best_geom.items() if k != "alt_geoms"})
+    return best_geom, diag
+
+
+def decode_wow_bridge_with_diag(raw_bgr: np.ndarray | None) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    """Detect and decode GeminiPetBridge pixel telemetry, returning (result_or_None, diagnostic_dict)."""
+    if raw_bgr is None or raw_bgr.ndim != 3:
+        return None, {"stage_failed": "no_frame"}
+    h, w = raw_bgr.shape[:2]
+    if w < 200 or h < 24:
+        return None, {"stage_failed": "frame_too_small", "frame_shape": [int(h), int(w)]}
+
+    geom, diag = _find_bridge_header(raw_bgr)
+    if geom is None:
+        return None, diag
+
+    # 2. Try primary + fallback geometry candidates and validate Row 0 XOR Checksum
+    candidates = geom.get("alt_geoms") or [(float(geom["ox"]), float(geom["oy"]), float(geom["cell_w"]), float(geom["cell_h"]))]
+    matched_geom: tuple[float, float, float, float] | None = None
     cells_0: list[tuple[int, int, int]] = []
-    for ci in range(2, 8):
-        rgb = _sample_cell_rgb(raw_bgr, ox, oy, ci, 0, cell_w, cell_h)
-        if rgb is None:
-            return None
-        cells_0.append(rgb)
+    first_fail_diag: dict[str, Any] = {}
 
+    for cand_ox, cand_oy, cand_cw, cand_ch in candidates:
+        if cand_cw < 2.0 or cand_cw > 20.0:
+            continue
+        cells_all: list[tuple[int, int, int]] = []
+        oob = False
+        for ci in range(0, 8):
+            rgb = _sample_cell_rgb(raw_bgr, cand_ox, cand_oy, ci, 0, cand_cw, cand_ch)
+            if rgb is None:
+                oob = True
+                break
+            cells_all.append(rgb)
+        if oob:
+            if not first_fail_diag:
+                first_fail_diag = {"stage_failed": "cell_oob"}
+            continue
+        c_slice = cells_all[2:]
+        (c2r, c2g, c2b) = c_slice[0]
+        (c3r, c3g, c3b) = c_slice[1]
+        (c4r, c4g, c4b) = c_slice[2]
+        (c5r, c5g, c5b) = c_slice[3]
+        (c6r, c6g, c6b) = c_slice[4]
+        (c7r, c7g, c7b) = c_slice[5]
+        if c2r != 1:
+            if not first_fail_diag:
+                first_fail_diag = {"stage_failed": "bad_protocol_version", "c2r": c2r, "cells_0_rgb": [list(c) for c in cells_all]}
+            continue
+        hb = [c2r, c2g, c2b, c3r, c3g, c3b, c4r, c4g, c4b, c5r, c5g, c5b, c6r, c6g, c6b, c7r, c7g]
+        crc_calc = 0
+        for val in hb:
+            crc_calc ^= val
+        if crc_calc != c7b:
+            if not first_fail_diag:
+                first_fail_diag = {
+                    "stage_failed": "crc_mismatch",
+                    "crc_calc": crc_calc,
+                    "crc_read": c7b,
+                    "cells_0_rgb": [list(c) for c in cells_all],
+                }
+            continue
+        matched_geom = (cand_ox, cand_oy, cand_cw, cand_ch)
+        cells_0 = c_slice
+        diag["cells_0_rgb"] = [list(c) for c in cells_all]
+        diag["ox"], diag["oy"], diag["cell_w"], diag["cell_h"] = cand_ox, cand_oy, cand_cw, cand_ch
+        break
+
+    if matched_geom is None:
+        diag.update(first_fail_diag)
+        return None, diag
+
+    ox, oy, cell_w, cell_h = matched_geom
     (c2r, c2g, c2b) = cells_0[0]
     (c3r, c3g, c3b) = cells_0[1]
     (c4r, c4g, c4b) = cells_0[2]
     (c5r, c5g, c5b) = cells_0[3]
     (c6r, c6g, c6b) = cells_0[4]
     (c7r, c7g, c7b) = cells_0[5]
-
-    if c2r != 1:
-        return None  # Unsupported protocol version
-
-    header_bytes = [
-        c2r, c2g, c2b,
-        c3r, c3g, c3b,
-        c4r, c4g, c4b,
-        c5r, c5g, c5b,
-        c6r, c6g, c6b,
-        c7r, c7g,
-    ]
-    crc_calc = 0
-    for val in header_bytes:
-        crc_calc ^= val
-    if crc_calc != c7b:
-        return None  # Checksum mismatch -> reject!
 
     # 3. Unpack Row 0 flags & numeric telemetry
     flags1 = c2g
@@ -329,6 +437,7 @@ def decode_wow_bridge(raw_bgr: np.ndarray | None) -> dict[str, Any] | None:
     else:
         pet_status = "normal"
 
+    diag["stage_failed"] = "ok"
     return {
         "ok": True,
         "source": "addon_bridge",
@@ -372,7 +481,16 @@ def decode_wow_bridge(raw_bgr: np.ndarray | None) -> dict[str, Any] | None:
             "target_of_target": tot_name,
             "targeting_player": target_is_ot,
         },
-    }
+    }, diag
+
+
+def decode_wow_bridge(raw_bgr: np.ndarray | None) -> dict[str, Any] | None:
+    """Detect and decode GeminiPetBridge pixel telemetry from the top-left corner of a lossless frame (~0.05ms).
+
+    Returns a verified telemetry dict if the Magic Header + XOR Checksum match, otherwise None.
+    """
+    res, _ = decode_wow_bridge_with_diag(raw_bgr)
+    return res
 
 
 def bridge_to_party_info(bridge: dict[str, Any] | None) -> dict[str, Any] | None:
