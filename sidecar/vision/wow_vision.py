@@ -731,8 +731,13 @@ def detect_wow_party_blocks(
                     continue
 
                 full_ok = float(np.mean(cell_ui)) >= 0.30 and float(np.mean(cell_v)) >= 52.0 and float(np.percentile(cell_v, 75)) >= 68.0
-                left_hp_ok = float(np.mean(hp_ui)) >= 0.42 and float(np.mean(hp_v)) >= 56.0 and float(np.percentile(hp_v, 75)) >= 74.0
-                if not (full_ok or left_hp_ok):
+                # Inside verified multi-column raid grids, allow dimmed out-of-range/low-HP/dead-gray frames
+                min_hp_ui = 0.14 if len(cols) >= 2 else 0.42
+                min_hp_v = 48.0 if len(cols) >= 2 else 56.0
+                min_hp_p75 = 65.0 if len(cols) >= 2 else 74.0
+                left_hp_ok = float(np.mean(hp_ui)) >= min_hp_ui and float(np.mean(hp_v)) >= min_hp_v and float(np.percentile(hp_v, 75)) >= min_hp_p75
+                dead_gray_ok = len(cols) >= 2 and float(np.mean(cell_v)) >= 42.0 and float(np.percentile(cell_v, 90)) >= 78.0
+                if not (full_ok or left_hp_ok or dead_gray_ok):
                     continue
 
                 hp_h = max(3, int(round(cell_bgr.shape[0] * 0.65)))
@@ -745,10 +750,11 @@ def detect_wow_party_blocks(
                     flat_sum += flat_r
 
                 mean_ref_v = float(np.mean(hp_v)) if left_hp_ok else float(np.mean(cell_v))
+                min_v_jump = 12.0 if len(cols) >= 2 else 16.0
                 edge_ok = False
-                if y0 >= 2 and abs(mean_ref_v - float(np.mean(v_ch[max(0, y0 - 2) : y0, ix0 : ax1_hp + 1]))) >= 16.0:
+                if y0 >= 2 and abs(mean_ref_v - float(np.mean(v_ch[max(0, y0 - 2) : y0, ix0 : ax1_hp + 1]))) >= min_v_jump:
                     edge_ok = True
-                if not edge_ok and y1 + 2 < ch and abs(mean_ref_v - float(np.mean(v_ch[y1 + 1 : min(ch, y1 + 3), ix0 : ax1_hp + 1]))) >= 16.0:
+                if not edge_ok and y1 + 2 < ch and abs(mean_ref_v - float(np.mean(v_ch[y1 + 1 : min(ch, y1 + 3), ix0 : ax1_hp + 1]))) >= min_v_jump:
                     edge_ok = True
                 if not edge_ok:
                     top_dy = float(np.mean(dy[max(1, y0) : min(ch, y0 + 2), ix0 : ix1 + 1] >= 20))

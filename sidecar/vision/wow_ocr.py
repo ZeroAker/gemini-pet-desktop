@@ -257,9 +257,22 @@ class WinRtOcrWorker:
             rx2 = max(rx1 + 2, min(raw_w, int(round(box[2] * raw_w / 1000.0))))
             ry2 = max(ry1 + 2, min(raw_h, int(round(box[3] * raw_h / 1000.0))))
             crop = raw_bgr[ry1:ry2, rx1:rx2]
-            b64_png = preprocess_crop_for_ocr(crop)
-            if b64_png:
-                crops_payload[slot] = b64_png
+            if slot == "TARGET" and crop.shape[0] >= 32 and crop.shape[1] >= 48:
+                # Split [TARGET] into upper main frame (TARGET) + lower-right sub-frame (TARGET_TOT)
+                # so debuff icons & ToT text never pollute Main Target OCR and VLM never mixes them up.
+                th, tw = crop.shape[:2]
+                main_crop = crop[: max(12, int(round(th * 0.58))), :]
+                tot_crop = crop[int(round(th * 0.48)) :, int(round(tw * 0.42)) :]
+                b64_main = preprocess_crop_for_ocr(main_crop)
+                if b64_main:
+                    crops_payload["TARGET"] = b64_main
+                b64_tot = preprocess_crop_for_ocr(tot_crop)
+                if b64_tot:
+                    crops_payload["TARGET_TOT"] = b64_tot
+            else:
+                b64_png = preprocess_crop_for_ocr(crop)
+                if b64_png:
+                    crops_payload[slot] = b64_png
 
         if not crops_payload:
             return {}, 0.0
