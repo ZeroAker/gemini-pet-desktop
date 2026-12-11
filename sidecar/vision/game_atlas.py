@@ -396,14 +396,37 @@ def _encode_bgr_jpeg_b64(bgr: np.ndarray, *, max_w: int, max_h: int, quality: in
     return base64.b64encode(buf.tobytes()).decode("ascii")
 
 
-def extract_visual_features(bgr: np.ndarray, *, trim_border: bool = True) -> dict[str, np.ndarray] | None:
-    """Fast (<0.5ms), zero-dependency OpenCV+NumPy visual descriptor for game portraits & HUD objects.
+def _build_portrait_masks() -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Precompute elliptical foreground masks (96x96 & 64x64) to zero out transparent 3D background corners/top."""
+    yy96, xx96 = np.mgrid[0:96, 0:96].astype(np.float32)
+    # Character face + hair core sits slightly below geometric center (top ~16% & corners are mostly 3D background)
+    cx96, cy96 = 48.0, 52.0
+    rx96, ry96 = 34.0, 37.0
+    ell_r2 = ((xx96 - cx96) / rx96) ** 2 + ((yy96 - cy96) / ry96) ** 2
+    bin_mask96 = (ell_r2 <= 1.0).astype(np.uint8) * 255
+    # Smooth Gaussian falloff inside ellipse, hard 0 outside ellipse so 3D background edges/colors have zero weight
+    gauss96 = np.exp(-0.5 * (ell_r2 / 0.55)).astype(np.float32)
+    gauss96[ell_r2 > 1.0] = 0.0
+    # Per-cell average weights for 6x6 grid (36,)
+    cell_w36 = gauss96.reshape(6, 16, 6, 16).mean(axis=(1, 3)).ravel().astype(np.float32)
+    # 64x64 smooth weight for Foreground-Weighted NCC
+    gauss64 = cv2.resize(gauss96, (64, 64), interpolation=cv2.INTER_AREA).astype(np.float32)
+    gauss64[gauss64 < 0.05] = 0.0
+    return bin_mask96, gauss96, cell_w36, gauss64
 
-    Combines 4 complementary signals:
-    1. 6x6 Spatial CIELAB mean+std vector (color layout of hair/face/outfit)
-    2. 24x16 2D HSV histogram (robust signature color palette)
-    3. 6x6x8 Spatial gradient-orientation histogram (lightweight HOG silhouette)
-    4. 64x64 zero-mean unit-norm grayscale patch (exact NCC template correlation)
+
+_PORTRAIT_BIN_MASK_96, _PORTRAIT_GAUSS_96, _PORTRAIT_CELL_W_36, _PORTRAIT_GAUSS_64 = _build_portrait_masks()
+
+
+def extract_visual_features(bgr: np.ndarray, *, trim_border: bool = True) -> dict[str, np.ndarray] | None:
+    """Fast (<0.6ms), zero-dependency OpenCV+NumPy visual descriptor with Elliptical Foreground Masking.
+
+    All 4 complementary signals apply an elliptical Gaussian foreground mask centered on the character's
+    face/hair core so transparent 3D game backgrounds at the top/sides/corners contribute ZERO drift:
+    1. Foreground-weighted 6x6 Spatial CIELAB mean+std vector
+    2. Elliptical-masked 18x8 2D HSV histogram
+    3. Foreground-weighted 6x6x8 Spatial gradient-orientation histogram (HOG)
+    4. Foreground-weighted 64x64 Normalized Cross-Correlation patch (Weighted NCC)
     """
     if bgr is None or bgr.size == 0:
         return None
@@ -422,40 +445,47 @@ def extract_visual_features(bgr: np.ndarray, *, trim_border: bool = True) -> dic
     interp = cv2.INTER_AREA if (patch.shape[1] > 96 or patch.shape[0] > 96) else cv2.INTER_CUBIC
     img96 = cv2.resize(patch, (96, 96), interpolation=interp)
 
-    # Focus color descriptors on the inner 76% face/hair core so transparent 3D backgrounds at outer edges
-    # cause far less drift across scenes and lighting changes!
-    center72 = img96[12:84, 12:84]
-    center96 = cv2.resize(center72, (96, 96), interpolation=cv2.INTER_CUBIC)
-
-    # 1. Spatial CIELAB 6x6 grid (mean + std per 16x16 cell) on center-focused portrait core
-    lab = cv2.cvtColor(center96, cv2.COLOR_BGR2LAB).astype(np.float32)
-    lab[:, :, 0] = (lab[:, :, 0] - float(lab[:, :, 0].mean())) * 0.65
+    # 1. Foreground-weighted Spatial CIELAB 6x6 grid (zeroes out outer 3D background corners & top strip)
+    lab = cv2.cvtColor(img96, cv2.COLOR_BGR2LAB).astype(np.float32)
+    w_sum96 = float(_PORTRAIT_GAUSS_96.sum()) + 1e-6
+    fg_l_mean = float((lab[:, :, 0] * _PORTRAIT_GAUSS_96).sum() / w_sum96)
+    lab[:, :, 0] = (lab[:, :, 0] - fg_l_mean) * 0.65
     lab[:, :, 1] = lab[:, :, 1] - 128.0
     lab[:, :, 2] = lab[:, :, 2] - 128.0
     cells = lab.reshape(6, 16, 6, 16, 3).transpose(0, 2, 1, 3, 4).reshape(36, 256, 3)
-    c_mean = cells.mean(axis=1)
-    c_std = cells.std(axis=1)
+    w_cells = _PORTRAIT_GAUSS_96.reshape(6, 16, 6, 16).transpose(0, 2, 1, 3).reshape(36, 256, 1)
+    w_cell_sums = np.maximum(w_cells.sum(axis=1), 1e-5)  # (36, 1)
+    c_mean = (cells * w_cells).sum(axis=1) / w_cell_sums  # (36, 3)
+    c_var = (((cells - c_mean[:, None, :]) ** 2) * w_cells).sum(axis=1) / w_cell_sums
+    c_std = np.sqrt(np.maximum(c_var, 0.0))
     c_std[:, 0] *= 0.65
+    # Scale each cell by its foreground mask weight so corner/outer background cells have zero impact
+    cw_col = _PORTRAIT_CELL_W_36[:, None]
+    c_mean *= cw_col
+    c_std *= cw_col
     lab_vec = np.concatenate([c_mean.ravel(), c_std.ravel()]).astype(np.float32)
     lab_norm = float(np.linalg.norm(lab_vec))
     if lab_norm > 1e-6:
         lab_vec /= lab_norm
 
-    # 2. 2D HSV histogram (H: 18 bins, S: 8 bins, lightly smoothed across adjacent bins for lighting tolerance)
-    hsv = cv2.cvtColor(center96, cv2.COLOR_BGR2HSV)
-    mean_sat = float(hsv[:, :, 1].mean())
-    mask = (hsv[:, :, 2] >= 25).astype(np.uint8) * 255
-    if int(np.count_nonzero(mask)) < 64:
-        mask = None
-    hsv_hist = cv2.calcHist([hsv], [0, 1], mask, [18, 8], [0, 180, 0, 256]).astype(np.float32)
+    # 2. Elliptical-masked 2D HSV histogram (only pixels inside foreground ellipse count!)
+    hsv = cv2.cvtColor(img96, cv2.COLOR_BGR2HSV)
+    fg_sat_mask = _PORTRAIT_BIN_MASK_96 > 0
+    mean_sat = float(hsv[:, :, 1][fg_sat_mask].mean()) if np.any(fg_sat_mask) else float(hsv[:, :, 1].mean())
+    bright_ok = (hsv[:, :, 2] >= 25).astype(np.uint8) * 255
+    hsv_mask = cv2.bitwise_and(_PORTRAIT_BIN_MASK_96, bright_ok)
+    if int(np.count_nonzero(hsv_mask)) < 64:
+        hsv_mask = _PORTRAIT_BIN_MASK_96
+    hsv_hist = cv2.calcHist([hsv], [0, 1], hsv_mask, [18, 8], [0, 180, 0, 256]).astype(np.float32)
     hsv_hist = cv2.GaussianBlur(hsv_hist, (3, 3), 0.6)
     cv2.normalize(hsv_hist, hsv_hist, alpha=1.0, norm_type=cv2.NORM_L1)
 
-    # 3. Lightweight 6x6x8 spatial gradient orientation histogram (HOG-like)
+    # 3. Foreground-weighted 6x6x8 spatial gradient orientation histogram (3D background edges zeroed out!)
     gray96 = cv2.cvtColor(img96, cv2.COLOR_BGR2GRAY).astype(np.float32)
     gx = cv2.Sobel(gray96, cv2.CV_32F, 1, 0, ksize=3)
     gy = cv2.Sobel(gray96, cv2.CV_32F, 0, 1, ksize=3)
     mag, ang = cv2.cartToPolar(gx, gy, angleInDegrees=True)
+    mag_w = mag * _PORTRAIT_GAUSS_96
     bins = (np.floor((ang % 180.0) / 22.5).astype(np.int32)) % 8
     hog_cells = np.zeros((6, 6, 8), dtype=np.float32)
     for r in range(6):
@@ -463,25 +493,28 @@ def extract_visual_features(bgr: np.ndarray, *, trim_border: bool = True) -> dic
         for c in range(6):
             c0, c1 = c * 16, (c + 1) * 16
             b_cell = bins[r0:r1, c0:c1].ravel()
-            m_cell = mag[r0:r1, c0:c1].ravel()
+            m_cell = mag_w[r0:r1, c0:c1].ravel()
             hog_cells[r, c] = np.bincount(b_cell, weights=m_cell, minlength=8)
     hog_vec = hog_cells.ravel()
     hog_norm = float(np.linalg.norm(hog_vec))
     if hog_norm > 1e-6:
         hog_vec /= hog_norm
 
-    # 4. Zero-mean unit-norm 64x64 grayscale patch (exact NCC via dot product)
+    # 4. Foreground-weighted zero-mean unit-norm 64x64 grayscale patch (Weighted NCC)
     gray64 = cv2.resize(gray96, (64, 64), interpolation=cv2.INTER_AREA).ravel()
-    gray64 = gray64 - float(gray64.mean())
-    g_norm = float(np.linalg.norm(gray64))
+    w64 = _PORTRAIT_GAUSS_64.ravel()
+    w64_sum = float(w64.sum()) + 1e-6
+    g_mean = float((gray64 * w64).sum() / w64_sum)
+    gray64_w = (gray64 - g_mean) * np.sqrt(w64)
+    g_norm = float(np.linalg.norm(gray64_w))
     if g_norm > 1e-6:
-        gray64 /= g_norm
+        gray64_w /= g_norm
 
     return {
         "lab": lab_vec,
         "hsv": hsv_hist,
         "hog": hog_vec,
-        "gray": gray64,
+        "gray": gray64_w,
         "sat": np.array([mean_sat], dtype=np.float32),
     }
 
