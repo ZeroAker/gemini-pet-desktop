@@ -14,6 +14,7 @@ from vision.wow_vision import (
     WOW_MOOD_HINTS,
     WOW_PET_STATUSES,
     WOW_PLAYER_STATUSES,
+    WOW_RESOURCE_MECHANICS_PROMPT,
     WOW_SCENE_MODES,
     WOW_TARGET_KINDS,
     reconcile_wow_output,
@@ -584,9 +585,14 @@ class LocalVlmClient:
         if resource_info and int(resource_info.get("pct", -1)) >= 0:
             r_disp = str(resource_info.get("display") or "").strip()
             r_pct = int(resource_info["pct"])
+            r_type = str(resource_info.get("type") or "unknown")
+            mech_rule = WOW_RESOURCE_MECHANICS_PROMPT.get(
+                r_type,
+                "Trust this exact resource percentage and value for player_self.resource_pct.",
+            )
             sys_parts.append(
-                f"LOCAL OPENCV+OCR [RESOURCE] BAR SENSOR: {r_disp} (resource_pct={r_pct}). "
-                "Trust this exact resource percentage and value for player_self.resource_pct; mention low mana/OOM in highlight_event if mana <= 25%."
+                f"LOCAL OPENCV+OCR [RESOURCE] BAR SENSOR: {r_disp} (type={r_type}, resource_pct={r_pct}). "
+                f"Trust this exact value for player_self.resource_pct. {mech_rule}"
             )
 
         prompts = normalize_vlm_prompts(vlm_prompts)
