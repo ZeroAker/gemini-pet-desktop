@@ -127,7 +127,7 @@ def get_default_game_profiles() -> list[dict[str, Any]]:
             "match_threshold": 0.68,
             "auto_learn": True,
             "auto_enroll_threshold": 0.85,
-            "daily_cloud_cap": 25,
+            "daily_cloud_cap": 150,
             "rois": {},
             "roi_modes": dict(GAME_ROI_DEFAULT_MODES),
         }
@@ -187,10 +187,11 @@ def sanitize_game_profile(raw: Any) -> dict[str, Any] | None:
     auto_enroll_threshold = round(max(0.55, min(0.98, auto_enroll_threshold)), 2)
 
     try:
-        daily_cloud_cap = int(round(float(raw.get("daily_cloud_cap", 25))))
+        daily_cloud_cap = int(round(float(raw.get("daily_cloud_cap", 150))))
     except (TypeError, ValueError):
-        daily_cloud_cap = 25
-    daily_cloud_cap = max(1, min(200, daily_cloud_cap))
+        daily_cloud_cap = 150
+    # 0 = unlimited; otherwise clamp to 1..2000
+    daily_cloud_cap = 0 if daily_cloud_cap <= 0 else min(2000, daily_cloud_cap)
 
     rois: dict[str, list[int]] = {}
     raw_rois = raw.get("rois")
@@ -317,6 +318,33 @@ def is_informative_crop(bgr: np.ndarray) -> bool:
     mean_val = float(gray.mean())
     std_val = float(gray.std())
     return 12.0 <= mean_val <= 246.0 and std_val >= 16.0
+
+
+def has_meaningful_boss_text(ocr_text: str) -> bool:
+    """Require at least 2 CJK/alphanumeric characters in BOSS ROI OCR to avoid scanning empty sky/scenery."""
+    cleaned = re.sub(r"[\s\-_|:：,，.。/\\()（）\[\]【】!！?？~～·•]+", "", str(ocr_text or ""))
+    return len(cleaned) >= 2
+
+
+def has_boss_hp_bar_visual(bgr: np.ndarray) -> bool:
+    """Lightweight horizontal-bar heuristic: Boss HP bars exhibit strong horizontal edge/fill continuity."""
+    if bgr is None or bgr.size == 0:
+        return False
+    h, w = bgr.shape[:2]
+    if w < 40 or h < 12:
+        return False
+    resized = cv2.resize(bgr, (160, 40), interpolation=cv2.INTER_AREA)
+    gray = cv2.cvtColor(resized, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    gy = np.abs(cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3))
+    # A crisp horizontal HUD bar produces rows with strong continuous horizontal edges spanning >= 35% width
+    strong_rows = np.mean(gy >= 35.0, axis=1)
+    if float(np.max(strong_rows)) < 0.35:
+        return False
+    # Also check for a saturated or high-contrast bar band (red/purple/gold/white HP fill)
+    hsv = cv2.cvtColor(resized, cv2.COLOR_BGR2HSV)
+    bar_band = (hsv[:, :, 1] >= 90) & (hsv[:, :, 2] >= 80)
+    max_row_sat = float(np.max(np.mean(bar_band, axis=1)))
+    return max_row_sat >= 0.25
 
 
 def _encode_bgr_jpeg_b64(bgr: np.ndarray, *, max_w: int, max_h: int, quality: int = 86) -> str:
@@ -620,70 +648,70 @@ class GameAtlasStore:
         entity_id: str = "",
     ) -> dict[str, Any]:
         gid = _slugify_game_id(game_id)
-        entities = self.load_entities(gid, force=True)
-
-        existing_idx = -1
         clean_name = redact_sensitive_text(str(name or "")).strip()[:60]
         if not clean_name:
             raise ValueError("角色／物件名稱不能為空")
 
-        for idx, ent in enumerate(entities):
-            if (entity_id and ent["id"] == entity_id) or ent["name"].lower() == clean_name.lower():
-                existing_idx = idx
-                break
-
-        base = dict(entities[existing_idx]) if existing_idx >= 0 else {
-            "id": f"ent_{uuid.uuid4().hex[:8]}",
-            "name": clean_name,
-            "category": category,
-            "aliases": [],
-            "lore": "",
-            "tags": [],
-            "images": [],
-            "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-        }
-        base["name"] = clean_name
-        if category:
-            base["category"] = category
-        if aliases is not None:
-            base["aliases"] = aliases
-        if lore is not None:
-            base["lore"] = lore
-        if tags is not None:
-            base["tags"] = tags
-
-        sanitized = sanitize_atlas_entity(base)
-        if sanitized is None:
-            raise ValueError("無效的圖鑑物件資料")
-
-        if crop_bgr is not None and crop_bgr.size > 0:
-            imgs_dir = self._images_dir(gid)
-            imgs_dir.mkdir(parents=True, exist_ok=True)
-            # Resize overly large crops to max 256px for crisp, compact storage
-            ch, cw = crop_bgr.shape[:2]
-            scale = min(1.0, 256.0 / max(1, cw, ch))
-            save_img = (
-                cv2.resize(crop_bgr, (max(16, int(round(cw * scale))), max(16, int(round(ch * scale)))), interpolation=cv2.INTER_AREA)
-                if scale < 0.999
-                else crop_bgr
-            )
-            ok_enc, buf = cv2.imencode(".jpg", save_img, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
-            if not ok_enc:
-                raise RuntimeError("無法編碼參考圖 JPEG")
-            fname = f"{sanitized['id']}_{int(time.time() * 1000)}_{uuid.uuid4().hex[:4]}.jpg"
-            img_path = imgs_dir / fname
-            img_path.write_bytes(buf.tobytes())
-            imgs_list = list(sanitized.get("images") or [])
-            imgs_list.append(fname)
-            sanitized["images"] = imgs_list[-12:]
-
+        # Hold re-entrant lock across full read-modify-write so concurrent auto-enrolls never clobber each other
         with self._lock:
+            entities = self.load_entities(gid, force=True)
+
+            existing_idx = -1
+            for idx, ent in enumerate(entities):
+                if (entity_id and ent["id"] == entity_id) or ent["name"].lower() == clean_name.lower():
+                    existing_idx = idx
+                    break
+
+            base = dict(entities[existing_idx]) if existing_idx >= 0 else {
+                "id": f"ent_{uuid.uuid4().hex[:8]}",
+                "name": clean_name,
+                "category": category,
+                "aliases": [],
+                "lore": "",
+                "tags": [],
+                "images": [],
+                "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            }
+            base["name"] = clean_name
+            if category:
+                base["category"] = category
+            if aliases is not None:
+                base["aliases"] = aliases
+            if lore is not None:
+                base["lore"] = lore
+            if tags is not None:
+                base["tags"] = tags
+
+            sanitized = sanitize_atlas_entity(base)
+            if sanitized is None:
+                raise ValueError("無效的圖鑑物件資料")
+
+            if crop_bgr is not None and crop_bgr.size > 0:
+                imgs_dir = self._images_dir(gid)
+                imgs_dir.mkdir(parents=True, exist_ok=True)
+                ch, cw = crop_bgr.shape[:2]
+                scale = min(1.0, 256.0 / max(1, cw, ch))
+                save_img = (
+                    cv2.resize(crop_bgr, (max(16, int(round(cw * scale))), max(16, int(round(ch * scale)))), interpolation=cv2.INTER_AREA)
+                    if scale < 0.999
+                    else crop_bgr
+                )
+                ok_enc, buf = cv2.imencode(".jpg", save_img, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
+                if not ok_enc:
+                    raise RuntimeError("無法編碼參考圖 JPEG")
+                fname = f"{sanitized['id']}_{int(time.time() * 1000)}_{uuid.uuid4().hex[:4]}.jpg"
+                img_path = imgs_dir / fname
+                img_path.write_bytes(buf.tobytes())
+                imgs_list = list(sanitized.get("images") or [])
+                imgs_list.append(fname)
+                sanitized["images"] = imgs_list[-12:]
+
             if existing_idx >= 0:
                 entities[existing_idx] = sanitized
             else:
                 entities.append(sanitized)
             self._write_entities(gid, entities)
-        return dict(sanitized)
+            return dict(sanitized)
 
     def delete_entity(self, game_id: str, entity_id: str, image_name: str = "") -> bool:
         gid = _slugify_game_id(game_id)
@@ -840,7 +868,8 @@ class GameAtlasStore:
                     return None
                 if (now - self._last_auto_cal_at.get(gid, 0.0)) < 180.0:
                     return None
-                if self._get_daily_count(gid) >= int(profile.get("daily_cloud_cap", 25)):
+                cap = int(profile.get("daily_cloud_cap", 150))
+                if cap > 0 and self._get_daily_count(gid) >= cap:
                     return None
                 # Avoid duplicate queued/inflight auto_calibrate for same game
                 if any(j.get("type") == "auto_calibrate" and j.get("game_id") == gid for j in self._pending_jobs):
@@ -898,7 +927,8 @@ class GameAtlasStore:
         with self._lock:
             if not bypass_throttle and (now - self._last_auto_id_at.get(gid, 0.0)) < 3.0:
                 return None
-            if self._get_daily_count(gid) >= int(profile.get("daily_cloud_cap", 25)):
+            cap = int(profile.get("daily_cloud_cap", 150))
+            if cap > 0 and self._get_daily_count(gid) >= cap:
                 return None
             if self._is_seen_unknown(gid, feats):
                 return None
@@ -948,6 +978,7 @@ class GameAtlasStore:
         process_name: str = "",
         window_title: str = "",
         exe_path: str = "",
+        ocr_worker: Any = None,
     ) -> int:
         """Ultra-fast (<2ms, 0 LLM) Stage-0 background scanner: auto-calibrates uncalibrated games
         and queues ALL unknown party/boss portraits immediately without waiting for Stage-2 VLM triggers!"""
@@ -979,6 +1010,23 @@ class GameAtlasStore:
             crop = crop_normalized_box(raw_bgr, box)
             if crop is None or not is_informative_crop(crop):
                 continue
+
+            ocr_hint = ""
+            # BOSS slot gate: prevent burning cloud quota on moving sky/buildings when no Boss bar is on screen!
+            if slot == "BOSS":
+                if not has_boss_hp_bar_visual(crop):
+                    continue
+                if ocr_worker is not None:
+                    try:
+                        b_ocr, _ = ocr_worker.read_wow_rois(raw_bgr, {"BOSS": box})
+                        ocr_hint = redact_sensitive_text(str(b_ocr.get("BOSS") or "")).strip()[:120]
+                    except Exception:
+                        ocr_hint = ""
+                    if not has_meaningful_boss_text(ocr_hint):
+                        continue
+                    if self.resolve_entity_by_text(gid, ocr_hint) is not None:
+                        continue
+
             cats = ("character",) if slot in ("ACTIVE_CHAR", "SQUAD_1", "SQUAD_2", "SQUAD_3", "SQUAD_4") else None
             m = self.match_crop(gid, crop, threshold=threshold, categories=cats)
             if m.get("matched"):
@@ -988,7 +1036,7 @@ class GameAtlasStore:
                 raw_bgr,
                 slot=slot,
                 crop_bgr=crop,
-                ocr_hint="",
+                ocr_hint=ocr_hint,
                 bypass_throttle=True,
             )
             if queued is not None:
@@ -1094,6 +1142,30 @@ class GameAtlasStore:
                     }
                 )
                 return {"ok": True, "action": "ignored", "confidence": conf}
+
+            # Slot-category guard: prevent BOSS slot from mis-enrolling playable party characters or vice versa
+            if slot == "BOSS" and category == "character":
+                self._record_auto_event(
+                    {
+                        "game_id": gid,
+                        "type": "auto_identify",
+                        "status": "ignored",
+                        "slot": slot,
+                        "detail": f"[BOSS] 略過誤判為玩家角色「{name}」的結果",
+                    }
+                )
+                return {"ok": True, "action": "ignored_category_mismatch", "confidence": conf}
+            if slot in ("ACTIVE_CHAR", "SQUAD_1", "SQUAD_2", "SQUAD_3", "SQUAD_4") and category in ("location", "ui"):
+                self._record_auto_event(
+                    {
+                        "game_id": gid,
+                        "type": "auto_identify",
+                        "status": "ignored",
+                        "slot": slot,
+                        "detail": f"[{slot}] 略過非角色介面／場景結果（{name}）",
+                    }
+                )
+                return {"ok": True, "action": "ignored_category_mismatch", "confidence": conf}
 
             enroll_th = float(prof.get("auto_enroll_threshold", 0.85))
             if conf >= enroll_th:
@@ -1456,16 +1528,19 @@ class GameAtlasStore:
                 and crop is not None
                 and "atlas" in mode
             ):
-                queued = self._maybe_enqueue_auto_identify(
-                    profile,
-                    raw_bgr,
-                    slot=slot,
-                    crop_bgr=crop,
-                    ocr_hint=ocr_txt,
-                    bypass_throttle=True,
-                )
-                if queued is not None:
-                    enqueued_count += 1
+                if slot == "BOSS" and (not has_boss_hp_bar_visual(crop) or (ocr_worker is not None and not has_meaningful_boss_text(ocr_txt))):
+                    pass
+                else:
+                    queued = self._maybe_enqueue_auto_identify(
+                        profile,
+                        raw_bgr,
+                        slot=slot,
+                        crop_bgr=crop,
+                        ocr_hint=ocr_txt,
+                        bypass_throttle=True,
+                    )
+                    if queued is not None:
+                        enqueued_count += 1
 
             item: dict[str, Any] = {
                 "slot": slot,

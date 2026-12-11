@@ -502,6 +502,7 @@ class StreamWatcher:
                         process_name=decision.foreground_process,
                         window_title=decision.foreground_title,
                         exe_path=decision.foreground_exe_path,
+                        ocr_worker=ctx.wow_ocr,
                     )
                 except Exception as exc:
                     logger.warning("Background GameAtlas discovery error: %s", exc)

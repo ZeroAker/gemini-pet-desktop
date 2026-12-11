@@ -318,7 +318,7 @@ DEBUG_HTML = """<!DOCTYPE html>
         <div class="field"><label>匹配標題關鍵字</label><input type="text" id="atlasTitles" placeholder="異環, neverness" /></div>
         <div class="field"><label>本機比對門檻</label><input type="number" id="atlasThreshold" min="0.45" max="0.95" step="0.02" value="0.68" /></div>
         <div class="field"><label>自動入庫門檻(2A)</label><input type="number" id="atlasAutoEnrollTh" min="0.55" max="0.98" step="0.02" value="0.85" /></div>
-        <div class="field"><label>每日雲端上限</label><input type="number" id="atlasDailyCap" min="1" max="200" step="1" value="25" /></div>
+        <div class="field"><label>每日雲端上限(0=不限)</label><input type="number" id="atlasDailyCap" min="0" max="2000" step="10" value="150" /></div>
         <div class="field">
           <label>開關</label>
           <div style="margin-top:4px;display:flex;flex-direction:column;gap:3px;font-size:12px;">
@@ -1615,7 +1615,7 @@ DEBUG_HTML = """<!DOCTYPE html>
       document.getElementById('atlasTitles').value = (p.match_title || []).join(', ');
       document.getElementById('atlasThreshold').value = String(p.match_threshold ?? 0.68);
       document.getElementById('atlasAutoEnrollTh').value = String(p.auto_enroll_threshold ?? 0.85);
-      document.getElementById('atlasDailyCap').value = String(p.daily_cloud_cap ?? 25);
+      document.getElementById('atlasDailyCap').value = String(p.daily_cloud_cap ?? 150);
       document.getElementById('atlasEnabledChk').checked = p.enabled !== false;
       document.getElementById('atlasAutoLearnChk').checked = p.auto_learn !== false;
       renderAtlasSlotButtons();
@@ -1652,9 +1652,12 @@ DEBUG_HTML = """<!DOCTYPE html>
         const data = await res.json();
         const cands = data.pending_candidates || [];
         document.getElementById('atlasCandCount').textContent = `(${cands.length})`;
-        const cap = (currentAtlasProfile && currentAtlasProfile.daily_cloud_cap) || 25;
+        const rawCap = currentAtlasProfile && typeof currentAtlasProfile.daily_cloud_cap === 'number'
+          ? currentAtlasProfile.daily_cloud_cap
+          : 150;
+        const capLabel = rawCap === 0 ? '不限' : String(rawCap);
         document.getElementById('atlasAutoMeta').textContent =
-          `今日雲端：${data.daily_cloud_used || 0}/${cap} ｜ 排隊中：${data.pending_jobs || 0} ｜ 處理中：${data.inflight_jobs || 0}`;
+          `今日雲端：${data.daily_cloud_used || 0}/${capLabel} ｜ 排隊中：${data.pending_jobs || 0} ｜ 處理中：${data.inflight_jobs || 0}`;
 
         const pList = document.getElementById('atlasPendingList');
         if (!cands.length) {
@@ -1882,6 +1885,7 @@ DEBUG_HTML = """<!DOCTYPE html>
 
     document.getElementById('atlasSaveProfileBtn').onclick = async () => {
       if (!currentAtlasProfile) return;
+      const parsedCap = parseInt(document.getElementById('atlasDailyCap').value, 10);
       const payload = {
         ...currentAtlasProfile,
         display_name: document.getElementById('atlasDispName').value.trim() || currentAtlasProfile.id,
@@ -1889,7 +1893,7 @@ DEBUG_HTML = """<!DOCTYPE html>
         match_title: document.getElementById('atlasTitles').value.split(',').map(s => s.trim()).filter(Boolean),
         match_threshold: parseFloat(document.getElementById('atlasThreshold').value) || 0.68,
         auto_enroll_threshold: parseFloat(document.getElementById('atlasAutoEnrollTh').value) || 0.85,
-        daily_cloud_cap: parseInt(document.getElementById('atlasDailyCap').value, 10) || 25,
+        daily_cloud_cap: Number.isFinite(parsedCap) && parsedCap >= 0 ? parsedCap : 150,
         enabled: document.getElementById('atlasEnabledChk').checked,
         auto_learn: document.getElementById('atlasAutoLearnChk').checked,
       };
