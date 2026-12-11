@@ -19,39 +19,11 @@ logger = logging.getLogger("vision.wow")
 WOW_VERSIONS = ("forever", "retail")
 
 WOW_ROI_SLOTS: dict[str, dict[str, Any]] = {
-    "PLAYER": {
-        "label": "PLAYER",
-        "zh": "操作角色 (自己血條/可包埋寵物)",
-        "color_bgr": (120, 230, 80),
-        "color_hex": "#50e678",
-        "in_hud_strip": True,
-    },
-    "TARGET": {
-        "label": "TARGET",
-        "zh": "目標 (敵人/Boss＋ToT)",
-        "color_bgr": (95, 95, 255),
-        "color_hex": "#ff5f5f",
-        "in_hud_strip": True,
-    },
-    "ZONE": {
-        "label": "ZONE",
-        "zh": "區域/小地圖標題",
-        "color_bgr": (245, 215, 75),
-        "color_hex": "#4bd7f5",
-        "in_hud_strip": True,
-    },
     "DPS": {
         "label": "DPS",
         "zh": "輸出/治療統計 (Details)",
         "color_bgr": (70, 175, 255),
         "color_hex": "#ffaf46",
-        "in_hud_strip": True,
-    },
-    "PARTY": {
-        "label": "PARTY",
-        "zh": "隊伍/團隊框架",
-        "color_bgr": (235, 130, 200),
-        "color_hex": "#c882eb",
         "in_hud_strip": True,
     },
     "ALERT": {
@@ -60,13 +32,6 @@ WOW_ROI_SLOTS: dict[str, dict[str, Any]] = {
         "color_bgr": (70, 235, 245),
         "color_hex": "#f5eb46",
         "in_hud_strip": True,
-    },
-    "RESOURCE": {
-        "label": "RESOURCE",
-        "zh": "資源條 (純CV+OCR，唔佔拼圖)",
-        "color_bgr": (255, 155, 75),
-        "color_hex": "#4b9bff",
-        "in_hud_strip": False,
     },
 }
 
@@ -1390,6 +1355,18 @@ def reconcile_wow_output(
         bridge_party_low = int(bridge_info.get("party_low_hp_count", -1))
         if int(bridge_info.get("loot_quality", 0)) >= 3 and not state["highlight_event"]:
             state["highlight_event"] = f"拾取{bridge_info.get('loot_label_zh', '高品裝備')}"
+        bmp = bridge_info.get("mplus") or {}
+        if bmp.get("active") and int(bmp.get("level", 0)) > 0:
+            state["mplus"] = {
+                "active": True,
+                "level": int(bmp.get("level", 0)),
+                "overtime": bool(bmp.get("overtime", False)),
+                "remaining_sec": int(bmp.get("remaining_sec", 0)),
+                "timer_display": str(bmp.get("timer_display") or ""),
+                "deaths": int(bmp.get("deaths", 0)),
+            }
+            if state["scene_mode"] in ("other", "combat", "open_world_travel"):
+                state["scene_mode"] = "dungeon_raid"
 
     # Match player name against user's known character roster
     matched_char: dict[str, str] | None = None
@@ -1436,7 +1413,12 @@ def reconcile_wow_output(
         group_part = f" · {group_map[state['group_mode']]}"
     else:
         group_part = ""
-    evidence.append(f"場景：{scene_zh}{zone_part}{group_part}")
+    mp_state = state.get("mplus") if isinstance(state.get("mplus"), dict) else None
+    mplus_part = ""
+    if mp_state and mp_state.get("active") and int(mp_state.get("level", 0)) > 0:
+        d_txt = f"/死亡{mp_state['deaths']}" if int(mp_state.get("deaths", 0)) > 0 else ""
+        mplus_part = f" · M+{mp_state['level']}({mp_state.get('timer_display', '')}{d_txt})"
+    evidence.append(f"場景：{scene_zh}{zone_part}{mplus_part}{group_part}")
 
     player_bits: list[str] = []
     p_class_zh = str(ps.get("class_zh") or (matched_char.get("class") if matched_char else "") or "").strip()
@@ -1569,6 +1551,8 @@ def reconcile_wow_output(
 
     # Build clean keywords
     kw_list: list[str] = ["wow", f"wow-{wow_version}"]
+    if mp_state and mp_state.get("active") and int(mp_state.get("level", 0)) > 0:
+        kw_list.append(f"m+{mp_state['level']}")
     if state["zone_name"]:
         kw_list.append(state["zone_name"].lower()[:32])
     if te["name"] and te["kind"] in ("boss", "elite", "rare"):
@@ -1905,8 +1889,8 @@ WOW_SYSTEM_PROMPT_BASE = (
     "LANGUAGE RULE: Write zone_name, highlight_event, and summary STRICTLY in Traditional Chinese (繁體中文). "
     "NEVER use Simplified Chinese characters; keep exact in-game boss/mob/zone/character names and numbers literal. "
     "CRITICAL ANTI-CONFUSION RULES:\n"
-    "1) If the image contains a top '4K ZOOM' HUD strip and colored labeled boxes ([PLAYER], [TARGET], [ZONE], [DPS], [PARTY], [ALERT]), "
-    "read EACH JSON field STRICTLY from its designated labeled box:\n"
+    "1) GeminiPetBridge supplies exact Player/Pet/Target/ToT/Zone/Group/Resource/M+ telemetry; "
+    "if the image also contains a top '4K ZOOM' HUD strip with [DPS] or [ALERT], read DPS rankings/loot/DBM warnings from those zoomed panels:\n"
     "   - player_self & pet: Read ONLY from [PLAYER]. The LARGER main unit frame with the player's portrait & name is player_self (NEVER copy a boss/enemy/NPC/party-member or pet HP into player_self!). "
     "If a SMALLER secondary pet unit frame is visible beside/below the main frame inside [PLAYER], report it ONLY under pet (present=true, hp_pct, status='normal'|'low_hp'|'dead'); otherwise set pet.present=false, hp_pct=-1, status='none'.\n"
     "   - target_entity & target_of_target: Read ONLY from [TARGET]. The larger main unit frame is target_entity (if none/unreadable: name='', kind='none', hp_pct=-1, target_of_target=''). "

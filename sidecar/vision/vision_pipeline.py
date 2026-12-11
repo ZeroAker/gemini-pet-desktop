@@ -67,32 +67,23 @@ def run_wow_analysis_pipeline(
             wow_party_info = bridge_to_party_info(wow_bridge_info)
             wow_resource_info = bridge_to_resource_info(wow_bridge_info)
             # Urgent Bridge survival/aggro alerts skip slow OCR & VLM completely (<5ms!)
-            if not is_bridge_instant:
-                ocr_rois = {k: v for k, v in ver_rois.items() if k in ("DPS", "ALERT")}
-                if ocr_rois:
-                    ocr_texts, ocr_ms = read_wow_rois(ctx.ocr_engine, raw_bgr, ocr_rois)
+            if not is_bridge_instant and ver_rois:
+                ocr_texts, ocr_ms = read_wow_rois(ctx.ocr_engine, raw_bgr, ver_rois)
             ocr_texts = merge_bridge_into_ocr_texts(wow_bridge_info, ocr_texts)
         elif ver_rois:
-            wow_party_info = detect_wow_party_blocks(raw_bgr, ver_rois.get("PARTY")) if "PARTY" in ver_rois else None
             ocr_texts, ocr_ms = read_wow_rois(ctx.ocr_engine, raw_bgr, ver_rois)
-            wow_resource_info = (
-                detect_wow_resource_bar(raw_bgr, ver_rois.get("RESOURCE"), ocr_texts.get("RESOURCE", ""))
-                if "RESOURCE" in ver_rois
-                else None
-            )
 
         if not is_bridge_instant:
             if ver_rois:
-                comp_rois = {k: v for k, v in ver_rois.items() if k in ("DPS", "ALERT")} if wow_bridge_info else ver_rois
                 max_w_cap = 1280 if (wow_bridge_info or not proactive) else 1152
                 max_h_cap = 720 if (wow_bridge_info or not proactive) else 648
                 vlm_img_b64, vlm_w, vlm_h, wow_roi_slots = build_wow_composite_image(
                     raw_bgr,
-                    comp_rois,
+                    ver_rois,
                     overview_max_width=min(max_w_cap, vlm_w),
                     overview_max_height=min(max_h_cap, vlm_h),
                     jpeg_quality=max(88, ctx.settings.capture.jpeg_quality),
-                    use_hud_strip=bool(wow_profile.get("use_hud_strip", True)) and bool(comp_rois),
+                    use_hud_strip=bool(wow_profile.get("use_hud_strip", True)),
                     party_info=wow_party_info,
                 )
             elif wow_bridge_info:

@@ -626,13 +626,8 @@ DEBUG_HTML = """<!DOCTYPE html>
 
   <script>
     const SLOT_META = {
-      PLAYER:   { zh: '操作角色(可包寵物)', color: '#50e678' },
-      TARGET:   { zh: '目標/Boss(含ToT)', color: '#ff5f5f' },
-      ZONE:     { zh: '區域/地圖', color: '#4bd7f5' },
-      DPS:      { zh: '輸出統計', color: '#ffaf46' },
-      PARTY:    { zh: '隊伍框架', color: '#c882eb' },
-      ALERT:    { zh: '拾取/警報', color: '#f5eb46' },
-      RESOURCE: { zh: '資源條(純CV+OCR)', color: '#4b9bff' }
+      DPS:   { zh: '輸出/治療統計 (Details)', color: '#ffaf46' },
+      ALERT: { zh: '拾取/警報/DBM提醒', color: '#f5eb46' }
     };
 
     const statusLine = document.getElementById('statusLine');
@@ -648,7 +643,7 @@ DEBUG_HTML = """<!DOCTYPE html>
     let wowProfile = { enabled: true, use_hud_strip: true, use_few_shot: true, max_few_shot: 2, characters: [], rois: { forever: {}, retail: {} } };
     let streamState = null;
     let selectedStage1Mode = 'strip_3frame';
-    let activeSlot = 'PLAYER';
+    let activeSlot = 'DPS';
     let calFrameId = '';
     let calImageObj = null;
     let isDragging = false;
@@ -712,7 +707,25 @@ DEBUG_HTML = """<!DOCTYPE html>
       };
     });
 
-    function renderFilteredLogs() {
+    let lastLogsRenderSig = '';
+    let lastDraftsRenderSig = '';
+    let lastSamplesRenderSig = '';
+    let lastAtlasCandsRenderSig = '';
+
+    function isUserInteractingInside(el) {
+      if (!el) return false;
+      const active = document.activeElement;
+      if (active && el.contains(active) && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT' || active.tagName === 'SELECT')) {
+        return true;
+      }
+      const sel = window.getSelection && window.getSelection();
+      if (sel && !sel.isCollapsed && sel.anchorNode && el.contains(sel.anchorNode)) {
+        return true;
+      }
+      return false;
+    }
+
+    function renderFilteredLogs(force = false) {
       const kindMatched = latestLogs
         .map((it, origIdx) => ({ it, origIdx }))
         .filter(({ it }) => activeLogFilter === 'all' || (it.kind || '') === activeLogFilter);
@@ -731,6 +744,12 @@ DEBUG_HTML = """<!DOCTYPE html>
         ? kindMatched
         : kindMatched.filter(({ it }) => activeStatusFilters.has(String(it.status || '').toLowerCase()));
 
+      if (!force && isUserInteractingInside(logList)) return;
+      const logsSig = activeLogFilter + '|' + Array.from(activeStatusFilters).sort().join(',') + '|' +
+        filtered.map(({ it }) => `${it.ts}|${it.kind}|${it.status}|${it.frame_id || ''}|${it.elapsed_ms || ''}|${(it.summary || '').slice(0, 24)}`).join(';');
+      if (!force && logsSig === lastLogsRenderSig) return;
+      lastLogsRenderSig = logsSig;
+
       if (!filtered.length) {
         logList.innerHTML = '<div class="empty">此篩選條件下暫無觀察紀錄。</div>';
         return;
@@ -748,6 +767,7 @@ DEBUG_HTML = """<!DOCTYPE html>
             <span class="wchip">🎬 ${esc(ws.scene_mode)}</span>
             ${ws.telemetry_source === 'addon_bridge+vlm_visual' ? '<span class="wchip" style="border-color:#2ecc71;color:#8ff5b5;">🔌 Bridge + 👁️ 畫面雙軌</span>' : (ws.telemetry_source === 'addon_bridge' ? '<span class="wchip" style="border-color:#4bd7f5;color:#9de8ff;">🔌 Bridge 瞬發</span>' : '')}
             ${ws.zone_name ? `<span class="wchip zone">🗺️ ${esc(ws.zone_name)}</span>` : ''}
+            ${ws.mplus && ws.mplus.active && ws.mplus.level > 0 ? `<span class="wchip" style="border-color:#ffaf46;color:#ffd479;">🔑 M+${esc(ws.mplus.level)} ${esc(ws.mplus.timer_display || '')}${ws.mplus.deaths > 0 ? ' · 死亡' + esc(ws.mplus.deaths) : ''}</span>` : ''}
             <span class="wchip player">🧙‍♂️ 主人: ${esc(p.name || '(未讀到)')}${p.hp_pct >= 0 ? ' ' + p.hp_pct + '%' : ''} [${esc(p.status || 'unknown')}]</span>
             ${t.name ? `<span class="wchip target">🎯 目標(${esc(t.kind)}): ${esc(t.name)}${t.hp_pct >= 0 ? ' ' + t.hp_pct + '%' : ''}</span>` : '<span class="wchip">🎯 無目標</span>'}
             ${ws.visual_scene ? `<span class="wchip" style="border-color:#7c6ff7;color:#dcd6ff;">👁️ 畫面所見: ${esc(ws.visual_scene)}</span>` : ''}
@@ -1435,33 +1455,43 @@ DEBUG_HTML = """<!DOCTYPE html>
       const drafts = data.drafts || [];
       document.getElementById('draftsCountBadge').textContent = `(${drafts.length})`;
       const dGrid = document.getElementById('draftsGrid');
-      if (!drafts.length) {
-        dGrid.innerHTML = '<div class="empty">暫無待審核草稿（信心 ≥ 90% 已自動入庫）。</div>';
-      } else {
-        dGrid.innerHTML = drafts.map(d => {
-          const gt = d.ground_truth || {};
-          const confPct = Math.round((d.confidence || 0) * 100);
-          return `<div class="sample-card" style="border-color:#6b5c2c;background:rgba(245,196,81,0.05);">
-            <div class="row" style="justify-content:space-between;margin:0;">
-              <div class="row" style="margin:0;">
-                <span class="badge b-wow">${esc(d.game_name || d.game_id)}</span>
-                <span class="badge b-trigger">${esc(d.scene_type)} · ${confPct}%</span>
+      const draftsSig = selectedGame + '|' + JSON.stringify(drafts.map(d => [d.id, d.confidence, d.scene_type, d.correction_note, d.ground_truth]));
+      if (draftsSig !== lastDraftsRenderSig && !isUserInteractingInside(dGrid)) {
+        lastDraftsRenderSig = draftsSig;
+        if (!drafts.length) {
+          dGrid.innerHTML = '<div class="empty">暫無待審核草稿（信心 ≥ 90% 已自動入庫）。</div>';
+        } else {
+          dGrid.innerHTML = drafts.map(d => {
+            const gt = d.ground_truth || {};
+            const confPct = Math.round((d.confidence || 0) * 100);
+            const ver = encodeURIComponent(d.ts || d.id);
+            return `<div class="sample-card" style="border-color:#6b5c2c;background:rgba(245,196,81,0.05);">
+              <div class="row" style="justify-content:space-between;margin:0;">
+                <div class="row" style="margin:0;">
+                  <span class="badge b-wow">${esc(d.game_name || d.game_id)}</span>
+                  <span class="badge b-trigger">${esc(d.scene_type)} · ${confPct}%</span>
+                </div>
+                <div class="row" style="margin:0;">
+                  <button type="button" class="primary" onclick="approveDraftSample('${esc(d.id)}')">✅ 確認入庫</button>
+                  <button type="button" class="danger" onclick="dismissDraftSample('${esc(d.id)}')">✕</button>
+                </div>
               </div>
-              <div class="row" style="margin:0;">
-                <button type="button" class="primary" onclick="approveDraftSample('${esc(d.id)}')">✅ 確認入庫</button>
-                <button type="button" class="danger" onclick="dismissDraftSample('${esc(d.id)}')">✕</button>
-              </div>
-            </div>
-            <img src="/v1/vision/samples/draft-image/${encodeURIComponent(d.id)}?t=${Date.now()}" alt="draft" />
-            ${d.correction_note ? `<div class="meta" style="color:#ffd479;">💡 Teacher 修正重點：${esc(d.correction_note)}</div>` : ''}
-            <textarea id="draftSum_${esc(d.id)}" rows="2" style="width:100%;background:#0b0e19;color:#eef2ff;border:1px solid #2b3452;border-radius:6px;padding:6px;font-size:12px;">${esc(gt.summary || '')}</textarea>
-            <pre class="sample-json" style="max-height:110px;">${esc(JSON.stringify(gt, null, 2))}</pre>
-          </div>`;
-        }).join('');
+              <img src="/v1/vision/samples/draft-image/${encodeURIComponent(d.id)}?v=${ver}" alt="draft" />
+              ${d.correction_note ? `<div class="meta" style="color:#ffd479;">💡 Teacher 修正重點：${esc(d.correction_note)}</div>` : ''}
+              <textarea id="draftSum_${esc(d.id)}" rows="2" style="width:100%;background:#0b0e19;color:#eef2ff;border:1px solid #2b3452;border-radius:6px;padding:6px;font-size:12px;">${esc(gt.summary || '')}</textarea>
+              <pre class="sample-json" style="max-height:110px;">${esc(JSON.stringify(gt, null, 2))}</pre>
+            </div>`;
+          }).join('');
+        }
       }
 
       const list = data.samples || [];
       const grid = document.getElementById('sampleGrid');
+      const samplesSig = selectedGame + '|' + JSON.stringify(list.map(s => [s.id, s.pinned, s.note, s.ts, s.scene_type, s.source, s.ground_truth]));
+      if (samplesSig === lastSamplesRenderSig || isUserInteractingInside(grid)) {
+        return;
+      }
+      lastSamplesRenderSig = samplesSig;
       if (!list.length) {
         grid.innerHTML = '<div class="empty">此篩選下暫無標準範例。照常打《異環》或 WoW 就會自動採樣並標註入庫！</div>';
         return;
@@ -1479,7 +1509,7 @@ DEBUG_HTML = """<!DOCTYPE html>
             <button type="button" class="danger" onclick="deleteSample('${esc(s.id)}')">🗑️</button>
           </div>
         </div>
-        <img src="/v1/vision/samples/image/${encodeURIComponent(s.id)}?t=${Date.now()}" alt="sample" />
+        <img src="/v1/vision/samples/image/${encodeURIComponent(s.id)}?v=${encodeURIComponent(s.ts || s.id)}" alt="sample" />
         ${s.note ? `<div class="meta" style="color:#9de8ff;">📝 ${esc(s.note)}</div>` : ''}
         <pre class="sample-json">${esc(JSON.stringify(s.ground_truth, null, 2))}</pre>
       </div>`).join('');
@@ -1514,7 +1544,11 @@ DEBUG_HTML = """<!DOCTYPE html>
       loadSamples(false);
     };
 
-    document.getElementById('samplesGameFilter').onchange = () => loadSamples(false);
+    document.getElementById('samplesGameFilter').onchange = () => {
+      lastDraftsRenderSig = '';
+      lastSamplesRenderSig = '';
+      loadSamples(false);
+    };
     document.getElementById('saveFlywheelCfgBtn').onclick = async () => {
       const on = document.getElementById('fwAutoHarvestChk').checked;
       const cap = parseInt(document.getElementById('fwDailyCap').value, 10);
@@ -1587,6 +1621,10 @@ DEBUG_HTML = """<!DOCTYPE html>
           list.push(`<span>🎯 目標：${esc(tgt.name || tgt.kind || '-')} (${tgt.hp_pct ?? '?'}%)${tgt.target_of_target ? ' → ' + esc(tgt.target_of_target) : ''}${aggroBadge}</span>`);
         }
         if (t.used_statusbar_fallback) list.push(`<span>🛡️ Secret-Value 原生血條解碼</span>`);
+        if (t.mplus && t.mplus.active && t.mplus.level > 0) {
+          const dPart = t.mplus.deaths > 0 ? ` · 死亡 ${t.mplus.deaths}` : '';
+          list.push(`<span style="color:#ffd479;font-weight:600;">🔑 M+${esc(t.mplus.level)} ｜ ${esc(t.mplus.timer_display || '')}${dPart}</span>`);
+        }
         if (t.loot_label_zh) list.push(`<span>🎁 掉落：${esc(t.loot_label_zh)}</span>`);
         chips.innerHTML = list.join('');
       } else {
@@ -1631,9 +1669,15 @@ DEBUG_HTML = """<!DOCTYPE html>
       }
     };
 
-    document.getElementById('refreshBtn').onclick = loadLogs;
-    document.getElementById('clearBtn').onclick = async () => { await fetch('/v1/vision/logs/clear', { method: 'POST' }); loadLogs(); };
-    document.getElementById('reloadSamplesBtn').onclick = loadSamples;
+    document.getElementById('refreshBtn').onclick = () => {
+      lastLogsRenderSig = '';
+      lastDraftsRenderSig = '';
+      lastSamplesRenderSig = '';
+      lastAtlasCandsRenderSig = '';
+      loadLogs();
+    };
+    document.getElementById('clearBtn').onclick = async () => { await fetch('/v1/vision/logs/clear', { method: 'POST' }); lastLogsRenderSig = ''; loadLogs(); };
+    document.getElementById('reloadSamplesBtn').onclick = () => { lastDraftsRenderSig = ''; lastSamplesRenderSig = ''; loadSamples(true); };
 
     // ==================== Game Visual Atlas (Stage A) ====================
     const ATLAS_SLOT_META = {
@@ -1870,34 +1914,38 @@ DEBUG_HTML = """<!DOCTYPE html>
           `${backendTag} ｜ 今日雲端：${data.daily_cloud_used || 0}/${capLabel} ｜ 排隊中：${data.pending_jobs || 0} ｜ 處理中：${data.inflight_jobs || 0}`;
 
         const pList = document.getElementById('atlasPendingList');
-        if (!cands.length) {
-          pList.innerHTML = '<div class="meta">暫無低信心待確認項目（≥85% 信心度會自動直接入庫；打機遇到新角色會於背景自動學習）。</div>';
-        } else {
-          pList.innerHTML = cands.map(c => {
-            const pct = Math.round((c.confidence || 0) * 100);
-            const imgHtml = c.image
-              ? `<img src="/v1/vision/atlas/pending-image/${encodeURIComponent(gameId)}/${encodeURIComponent(c.image)}?t=${Date.now()}" style="width:52px;height:52px;object-fit:cover;border-radius:6px;border:1px solid #48547a;" />`
-              : '';
-            return `<div class="card" style="padding:8px;border-color:#6b5c2c;background:rgba(245,196,81,0.06);">
-              <div class="row" style="align-items:flex-start;gap:10px;">
-                ${imgHtml}
-                <div style="flex:1;min-width:0;">
-                  <div class="row" style="justify-content:space-between;">
-                    <strong>[${esc(c.slot)}] ${esc(c.name)} <span class="badge b-trigger" style="margin-left:4px;">${pct}%</span></strong>
-                    <div class="row">
-                      <button type="button" class="primary" style="font-size:11px;padding:3px 8px;" onclick="approveAtlasCand('${esc(gameId)}','${esc(c.id)}')">✅ 確認入庫</button>
-                      <button type="button" class="danger" style="font-size:11px;padding:3px 7px;" onclick="dismissAtlasCand('${esc(gameId)}','${esc(c.id)}')">✕</button>
+        const candsSig = gameId + '|' + JSON.stringify(cands.map(c => [c.id, c.name, c.confidence, c.lore, c.image]));
+        if (candsSig !== lastAtlasCandsRenderSig && !isUserInteractingInside(pList)) {
+          lastAtlasCandsRenderSig = candsSig;
+          if (!cands.length) {
+            pList.innerHTML = '<div class="meta">暫無低信心待確認項目（≥85% 信心度會自動直接入庫；打機遇到新角色會於背景自動學習）。</div>';
+          } else {
+            pList.innerHTML = cands.map(c => {
+              const pct = Math.round((c.confidence || 0) * 100);
+              const imgHtml = c.image
+                ? `<img src="/v1/vision/atlas/pending-image/${encodeURIComponent(gameId)}/${encodeURIComponent(c.image)}?v=${encodeURIComponent(c.created_at || c.id)}" style="width:52px;height:52px;object-fit:cover;border-radius:6px;border:1px solid #48547a;" />`
+                : '';
+              return `<div class="card" style="padding:8px;border-color:#6b5c2c;background:rgba(245,196,81,0.06);">
+                <div class="row" style="align-items:flex-start;gap:10px;">
+                  ${imgHtml}
+                  <div style="flex:1;min-width:0;">
+                    <div class="row" style="justify-content:space-between;">
+                      <strong>[${esc(c.slot)}] ${esc(c.name)} <span class="badge b-trigger" style="margin-left:4px;">${pct}%</span></strong>
+                      <div class="row">
+                        <button type="button" class="primary" style="font-size:11px;padding:3px 8px;" onclick="approveAtlasCand('${esc(gameId)}','${esc(c.id)}')">✅ 確認入庫</button>
+                        <button type="button" class="danger" style="font-size:11px;padding:3px 7px;" onclick="dismissAtlasCand('${esc(gameId)}','${esc(c.id)}')">✕</button>
+                      </div>
                     </div>
+                    <div class="field-row" style="margin-top:5px;grid-template-columns:0.8fr 1.4fr;">
+                      <input type="text" id="candName_${esc(c.id)}" value="${esc(c.name)}" placeholder="名稱" style="font-size:11.5px;padding:4px 6px;" />
+                      <input type="text" id="candLore_${esc(c.id)}" value="${esc(c.lore || '')}" placeholder="知識卡" style="font-size:11.5px;padding:4px 6px;" />
+                    </div>
+                    ${c.reason ? `<div class="meta" style="margin-top:3px;">依據：${esc(c.reason)}</div>` : ''}
                   </div>
-                  <div class="field-row" style="margin-top:5px;grid-template-columns:0.8fr 1.4fr;">
-                    <input type="text" id="candName_${esc(c.id)}" value="${esc(c.name)}" placeholder="名稱" style="font-size:11.5px;padding:4px 6px;" />
-                    <input type="text" id="candLore_${esc(c.id)}" value="${esc(c.lore || '')}" placeholder="知識卡" style="font-size:11.5px;padding:4px 6px;" />
-                  </div>
-                  ${c.reason ? `<div class="meta" style="margin-top:3px;">依據：${esc(c.reason)}</div>` : ''}
                 </div>
-              </div>
-            </div>`;
-          }).join('');
+              </div>`;
+            }).join('');
+          }
         }
 
         const evBox = document.getElementById('atlasAutoEvents');

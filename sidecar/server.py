@@ -515,19 +515,13 @@ class VisionServiceContext:
         if bridge_info:
             self.update_wow_bridge(bridge_info)
             party_info = bridge_to_party_info(bridge_info)
-            # Only run OCR on DPS/ALERT when bridge already supplies exact ZONE/PLAYER/TARGET/ToT/RESOURCE
-            ocr_rois = {k: v for k, v in rois.items() if k in ("DPS", "ALERT")}
-            ocr_texts, ocr_ms = read_wow_rois(self.ocr_engine, raw_bgr, ocr_rois) if ocr_rois else ({}, 0.0)
+            ocr_texts, ocr_ms = read_wow_rois(self.ocr_engine, raw_bgr, rois) if rois else ({}, 0.0)
             ocr_texts = merge_bridge_into_ocr_texts(bridge_info, ocr_texts)
             resource_info = bridge_to_resource_info(bridge_info)
         else:
-            party_info = detect_wow_party_blocks(raw_bgr, rois.get("PARTY")) if "PARTY" in rois else None
-            ocr_texts, ocr_ms = read_wow_rois(self.ocr_engine, raw_bgr, rois)
-            resource_info = (
-                detect_wow_resource_bar(raw_bgr, rois.get("RESOURCE"), ocr_texts.get("RESOURCE", ""))
-                if "RESOURCE" in rois
-                else None
-            )
+            party_info = None
+            ocr_texts, ocr_ms = read_wow_rois(self.ocr_engine, raw_bgr, rois) if rois else ({}, 0.0)
+            resource_info = None
         b64, w, h, slots = build_wow_composite_image(
             raw_bgr,
             rois,

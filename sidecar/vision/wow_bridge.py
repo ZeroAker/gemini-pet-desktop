@@ -322,20 +322,20 @@ def decode_wow_bridge_with_diag(raw_bgr: np.ndarray | None) -> tuple[dict[str, A
         if cand_cw < 2.0 or cand_cw > 20.0:
             continue
 
-        # 2A. Try Protocol v2 (pure 0/255 binary across Row 0 cells 2..49 = 18 bytes)
+        # 2A. Try Protocol v2/v3 (pure 0/255 binary across Row 0 cells 2..49 = 18 bytes)
         v2_bytes = _read_binary_bytes_row(
             raw_bgr, cand_ox, cand_oy, start_col=2, start_row=0, row_stride_cols=0, byte_count=18, cell_w=cand_cw, cell_h=cand_ch
         )
         if v2_bytes is not None and len(v2_bytes) == 18:
-            if v2_bytes[0] == 2:
+            if v2_bytes[0] in (2, 3):
                 crc_calc = 0
                 for val in v2_bytes[:17]:
                     crc_calc ^= val
                 if crc_calc == v2_bytes[17]:
                     matched_geom = (cand_ox, cand_oy, cand_cw, cand_ch)
-                    protocol_version = 2
+                    protocol_version = int(v2_bytes[0])
                     header_bytes_18 = v2_bytes
-                    diag["protocol_version"] = 2
+                    diag["protocol_version"] = protocol_version
                     diag["header_bytes"] = v2_bytes
                     diag["ox"], diag["oy"], diag["cell_w"], diag["cell_h"] = cand_ox, cand_oy, cand_cw, cand_ch
                     break
@@ -386,7 +386,7 @@ def decode_wow_bridge_with_diag(raw_bgr: np.ndarray | None) -> tuple[dict[str, A
         return None, diag
 
     ox, oy, cell_w, cell_h = matched_geom
-    bar_start_rows = 5 if protocol_version == 2 else 2
+    bar_start_rows = 6 if protocol_version == 3 else (5 if protocol_version == 2 else 2)
     (
         _ver,
         flags1,
@@ -481,7 +481,7 @@ def decode_wow_bridge_with_diag(raw_bgr: np.ndarray | None) -> tuple[dict[str, A
     if c6r < 255 and not (c6r == 255 and c6g == 255):
         res_value_int = c6r * 256 + c6g
 
-    max_utf8 = 72 if protocol_version == 2 else 144
+    max_utf8 = 84 if protocol_version == 3 else (72 if protocol_version == 2 else 144)
     utf8_len = min(max_utf8, c6b)
     flavor_code = c7r & 0x03
     role_code = (c7r >> 2) & 0x03
@@ -491,14 +491,53 @@ def decode_wow_bridge_with_diag(raw_bgr: np.ndarray | None) -> tuple[dict[str, A
     player_class_key, player_class_zh = _CLASS_MAP.get(class_code, ("", ""))
     heartbeat = c7g
 
-    # 4. Decode UTF-8 payload (zone\tplayer\ttarget\ttot\tspec) with XOR + SUM checksum
+    # 4. Decode UTF-8 payload (zone\tplayer\ttarget\ttot\tspec) + Protocol v3 Mythic+ binary block
     zone_name = ""
     player_name = ""
     target_name = ""
     tot_name = ""
     spec_name = ""
     utf8_ok = False
-    if utf8_len > 0:
+    mplus_active = False
+    mplus_level = 0
+    mplus_overtime = False
+    mplus_sec_abs = 0
+    mplus_deaths = 0
+    if protocol_version == 3:
+        v3_all = _read_binary_bytes_row(
+            raw_bgr, ox, oy, start_col=0, start_row=1, row_stride_cols=50, byte_count=91, cell_w=cell_w, cell_h=cell_h
+        )
+        if v3_all is not None and len(v3_all) == 91 and v3_all[90] == utf8_len:
+            payload_bytes = bytes(v3_all[:utf8_len])
+            mplus_bytes = v3_all[84:88]
+            u_xor = 0
+            u_sum = 0
+            for bv in payload_bytes:
+                u_xor ^= bv
+                u_sum = (u_sum + bv) & 0xFF
+            for bv in mplus_bytes:
+                u_xor ^= bv
+                u_sum = (u_sum + bv) & 0xFF
+            if u_xor == v3_all[88] and u_sum == v3_all[89]:
+                if utf8_len > 0:
+                    try:
+                        decoded = payload_bytes.decode("utf-8", errors="ignore")
+                        parts = decoded.split("\t")
+                        zone_name = (parts[0] if len(parts) > 0 else "").strip()[:60]
+                        player_name = (parts[1] if len(parts) > 1 else "").strip()[:40]
+                        target_name = (parts[2] if len(parts) > 2 else "").strip()[:50]
+                        tot_name = (parts[3] if len(parts) > 3 else "").strip()[:40]
+                        spec_name = (parts[4] if len(parts) > 4 else "").strip()[:30]
+                        utf8_ok = True
+                    except Exception:
+                        pass
+                mplus_level = int(mplus_bytes[0])
+                mplus_flags = int(mplus_bytes[1])
+                mplus_active = bool(mplus_flags & 1)
+                mplus_overtime = bool(mplus_flags & 2)
+                mplus_deaths = (mplus_flags >> 2) & 0x3F
+                mplus_sec_abs = int(mplus_bytes[2]) * 256 + int(mplus_bytes[3])
+    elif utf8_len > 0:
         if protocol_version == 2:
             utf8_all = _read_binary_bytes_row(
                 raw_bgr, ox, oy, start_col=0, start_row=1, row_stride_cols=50, byte_count=75, cell_w=cell_w, cell_h=cell_h
@@ -578,6 +617,11 @@ def decode_wow_bridge_with_diag(raw_bgr: np.ndarray | None) -> tuple[dict[str, A
     else:
         pet_status = "normal"
 
+    mplus_timer_display = ""
+    if mplus_active:
+        mm, ss = divmod(mplus_sec_abs, 60)
+        mplus_timer_display = f"超時 +{mm:02d}:{ss:02d}" if mplus_overtime else f"剩餘 {mm:02d}:{ss:02d}"
+
     diag["stage_failed"] = "ok"
     return {
         "ok": True,
@@ -595,6 +639,14 @@ def decode_wow_bridge_with_diag(raw_bgr: np.ndarray | None) -> tuple[dict[str, A
         "party_low_hp_count": party_low_hp_count,
         "loot_quality": loot_quality,
         "loot_label_zh": _LOOT_QUALITY_MAP.get(loot_quality, ""),
+        "mplus": {
+            "active": mplus_active,
+            "level": mplus_level,
+            "overtime": mplus_overtime,
+            "remaining_sec": -mplus_sec_abs if mplus_overtime else mplus_sec_abs,
+            "timer_display": mplus_timer_display,
+            "deaths": mplus_deaths,
+        },
         "player": {
             "name": player_name,
             "level": player_level,
@@ -690,6 +742,10 @@ def merge_bridge_into_ocr_texts(bridge: dict[str, Any] | None, ocr_texts: dict[s
         merged["TARGET"] = f"{t['name']} HP{t.get('hp_pct', '')}%"
     if t.get("target_of_target"):
         merged["TARGET_TOT"] = str(t["target_of_target"])
+    mp = bridge.get("mplus") or {}
+    if mp.get("active") and int(mp.get("level", 0)) > 0:
+        d_part = f" 死亡{mp['deaths']}" if int(mp.get("deaths", 0)) > 0 else ""
+        merged["MPLUS"] = f"M+{mp['level']} {mp.get('timer_display', '')}{d_part}".strip()
     return merged
 
 
@@ -749,6 +805,13 @@ def bridge_to_prompt_block(bridge: dict[str, Any] | None) -> str:
         lines.append("  - Target: none")
     if bridge.get("loot_quality", 0) >= 3:
         lines.append(f"  - Recent Loot Event: {bridge.get('loot_label_zh', '')} dropped!")
+    mp = bridge.get("mplus") or {}
+    if mp.get("active") and int(mp.get("level", 0)) > 0:
+        d_note = f", deaths={mp['deaths']}" if int(mp.get("deaths", 0)) > 0 else ""
+        lines.append(
+            f"  - Mythic+ Keystone (M+): +{mp['level']}, {mp.get('timer_display', '')}{d_note} "
+            "(100% EXACT M+ level & timer from WoW ChallengeMode API)"
+        )
     return "\n".join(lines)
 
 

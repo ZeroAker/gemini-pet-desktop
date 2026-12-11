@@ -1,17 +1,18 @@
--- GeminiPetBridge v2.0.0
+-- GeminiPetBridge v3.0.0
 -- 100% read-only WoW UI telemetry bridge for Gemini Pet Desktop.
 -- Compatible with BOTH WoW Classic Era / Forever (1.15.x / 16001) AND WoW Retail (12.0+ Midnight Secret Values).
--- Protocol v2 uses PURE BINARY (0 or 255 per R/G/B channel) cells so it is 100% IMMUNE to
+-- Protocol v3 uses PURE BINARY (0 or 255 per R/G/B channel) cells so it is 100% IMMUNE to
 -- WoW Gamma, Brightness, Contrast, Windows Night Light, HDR, ICC color profiles, and GPU drivers!
--- Footprint: 200x28 physical pixels at top-left corner (TOOLTIP strata).
+-- Includes native Mythic+ (M+) Keystone Level, Remaining/Overtime Timer, and Death Count.
+-- Footprint: 200x32 physical pixels at top-left corner (TOOLTIP strata).
 
 local ADDON_NAME = "GeminiPetBridge"
 
 local CELL_PX = 4            -- Each logical RGB data cell is 4x4 physical pixels
 local ROW_CELLS = 50         -- 50 cells per row = 200 physical px wide
 local ROW0_DATA_CELLS = 48   -- Cells 2..49 = 144 bits = 18 header bytes (pure 0/255 binary)
-local UTF8_ROWS = 4          -- Rows 1..4: 4 * 50 = 200 cells = 600 bits = 75 bytes (72 payload + 3 checksum)
-local UTF8_MAX_BYTES = 72    -- Max UTF-8 bytes for zone\tplayer\ttarget\ttot
+local UTF8_ROWS = 5          -- Rows 1..5: 5 * 50 = 250 cells = 750 bits = 93 bytes (84 UTF-8 + 4 M+ binary + 3 checksum)
+local UTF8_MAX_BYTES = 84    -- Max UTF-8 bytes for zone\tplayer\ttarget\ttot\tspec
 local BAR_W_PX = 100         -- Native StatusBar width (1px == 1% on pure black backdrop)
 local BAR_H_PX = 2           -- Native StatusBar height
 local UPDATE_INTERVAL = 0.25 -- 4 Hz lightweight refresh
@@ -393,6 +394,72 @@ local function onLootMessage(msg)
     end
 end
 
+-- Safe Mythic+ (Challenge Mode) level, remaining/overtime timer & death count (Retail 10.x / 11.x / 12.0+)
+local function getMythicPlusInfo()
+    if not C_ChallengeMode or type(C_ChallengeMode.IsChallengeModeActive) ~= "function" then
+        return false, 0, false, 0, 0
+    end
+    local okAct, isActive = pcall(C_ChallengeMode.IsChallengeModeActive)
+    if not okAct or not safeBool(isActive) then
+        return false, 0, false, 0, 0
+    end
+    local lvl = 0
+    if type(C_ChallengeMode.GetActiveKeystoneInfo) == "function" then
+        local okLvl, rawLvl = pcall(C_ChallengeMode.GetActiveKeystoneInfo)
+        if okLvl then
+            lvl = math.max(0, math.min(255, math.floor(safeNum(rawLvl, 0))))
+        end
+    end
+    local timeLimit = 0
+    if type(C_ChallengeMode.GetActiveChallengeMapID) == "function" and type(C_ChallengeMode.GetMapUIInfo) == "function" then
+        local okMap, mapID = pcall(C_ChallengeMode.GetActiveChallengeMapID)
+        if okMap and safeNum(mapID, 0) > 0 then
+            local okInfo, _, _, rawLimit = pcall(C_ChallengeMode.GetMapUIInfo, mapID)
+            if okInfo then
+                timeLimit = math.max(0, safeNum(rawLimit, 0))
+            end
+        end
+    end
+    local elapsedSec = 0
+    if type(GetWorldElapsedTimers) == "function" and type(GetWorldElapsedTime) == "function" then
+        local okTimers, t1, t2, t3, t4 = pcall(GetWorldElapsedTimers)
+        if okTimers then
+            local cmType = (Enum and Enum.WorldElapsedTimerTypes and Enum.WorldElapsedTimerTypes.ChallengeMode)
+                or LE_WORLD_ELAPSED_TIMER_TYPE_CHALLENGE_MODE
+                or 2
+            local timerIDs = { t1, t2, t3, t4 }
+            for _, tid in ipairs(timerIDs) do
+                if tid then
+                    local okT, _, rawElapsed, timerType = pcall(GetWorldElapsedTime, tid)
+                    if okT and safeNum(timerType, -1) == cmType then
+                        elapsedSec = math.max(0, safeNum(rawElapsed, 0))
+                        break
+                    end
+                end
+            end
+        end
+    end
+    local deaths = 0
+    if type(C_ChallengeMode.GetDeathCount) == "function" then
+        local okD, rawDeaths = pcall(C_ChallengeMode.GetDeathCount)
+        if okD then
+            deaths = math.max(0, math.min(63, math.floor(safeNum(rawDeaths, 0))))
+        end
+    end
+    local isOvertime = false
+    local secAbs = 0
+    if timeLimit > 0 then
+        local rem = timeLimit - elapsedSec
+        if rem < 0 then
+            isOvertime = true
+            secAbs = math.min(65535, math.floor(-rem + 0.5))
+        else
+            secAbs = math.min(65535, math.floor(rem + 0.5))
+        end
+    end
+    return true, lvl, isOvertime, secAbs, deaths
+end
+
 local heartbeat = 0
 
 local function updateBridge()
@@ -544,7 +611,7 @@ local function updateBridge()
     end
     local utf8Len = #payload
 
-    -- 5. Encode Row 0 Protocol v2 (Magic A + Magic B + 18 pure-binary header bytes across cells 2..49)
+    -- 5. Encode Row 0 Protocol v3 (Magic A + Magic B + 18 pure-binary header bytes across cells 2..49)
     local flags1 = (inCombat and 1 or 0)
         + (isDead and 2 or 0)
         + (isMounted and 4 or 0)
@@ -565,7 +632,7 @@ local function updateBridge()
     local flavorRoleClass = (flavor % 4) + ((roleCode % 4) * 4) + ((classCode % 16) * 16)
 
     local headerBytes = {
-        2, -- Protocol v2 (pure 0/255 binary, Gamma/HDR/Night-Light immune)
+        3, -- Protocol v3 (pure 0/255 binary + Mythic+ keystone level, remaining/overtime timer & deaths)
         flags1,
         flags2,
         groupCount,
@@ -593,7 +660,14 @@ local function updateBridge()
     setCellRGB(row0[1], 0, 255, 255) -- Magic B (Cyan)
     writeBinaryBytes(row0, 2, headerBytes, 18)
 
-    -- 6. Encode Rows 1..4 UTF-8 payload (72 bytes) + 3 checksum bytes (uXor, uSum, utf8Len) in pure binary
+    -- 6. Encode Rows 1..5: UTF-8 payload (84B) + M+ binary telemetry (4B) + 3 checksum bytes (uXor, uSum, utf8Len)
+    local mplusActive, mplusLevel, mplusOvertime, mplusSecAbs, mplusDeaths = getMythicPlusInfo()
+    local mplusFlags = (mplusActive and 1 or 0)
+        + (mplusOvertime and 2 or 0)
+        + ((math.min(63, mplusDeaths) % 64) * 4)
+    local mplusSecHi = math.floor(mplusSecAbs / 256)
+    local mplusSecLo = mplusSecAbs % 256
+
     local utf8Bytes = {}
     local uXor, uSum = 0, 0
     for i = 1, UTF8_MAX_BYTES do
@@ -604,10 +678,18 @@ local function updateBridge()
             uSum = (uSum + bv) % 256
         end
     end
-    utf8Bytes[73] = uXor
-    utf8Bytes[74] = uSum
-    utf8Bytes[75] = utf8Len
-    writeBinaryBytes(utf8Cells, 0, utf8Bytes, 75)
+    utf8Bytes[85] = mplusLevel
+    utf8Bytes[86] = mplusFlags
+    utf8Bytes[87] = mplusSecHi
+    utf8Bytes[88] = mplusSecLo
+    for i = 85, 88 do
+        uXor = bxor(uXor, utf8Bytes[i])
+        uSum = (uSum + utf8Bytes[i]) % 256
+    end
+    utf8Bytes[89] = uXor
+    utf8Bytes[90] = uSum
+    utf8Bytes[91] = utf8Len
+    writeBinaryBytes(utf8Cells, 0, utf8Bytes, 91)
 end
 
 -- Event & throttled OnUpdate driver
@@ -622,6 +704,10 @@ root:RegisterEvent("UPDATE_SHAPESHIFT_FORM")
 pcall(root.RegisterEvent, root, "PLAYER_SPECIALIZATION_CHANGED")
 pcall(root.RegisterEvent, root, "ACTIVE_TALENT_GROUP_CHANGED")
 pcall(root.RegisterEvent, root, "PLAYER_ROLES_ASSIGNED")
+pcall(root.RegisterEvent, root, "CHALLENGE_MODE_START")
+pcall(root.RegisterEvent, root, "CHALLENGE_MODE_COMPLETED")
+pcall(root.RegisterEvent, root, "CHALLENGE_MODE_RESET")
+pcall(root.RegisterEvent, root, "CHALLENGE_MODE_DEATH_COUNT_UPDATED")
 
 root:SetScript("OnEvent", function(_, event, arg1)
     if event == "PLAYER_ENTERING_WORLD" or event == "UI_SCALE_CHANGED" or event == "DISPLAY_SIZE_CHANGED" then
@@ -661,5 +747,12 @@ SlashCmdList["GEMINIPETBRIDGE"] = function(msg)
     local _, rCode, sName = getPlayerClassRoleSpec()
     local rLabel = (rCode == 1 and "TANK") or (rCode == 2 and "HEALER") or (rCode == 3 and "DAMAGER") or "AUTO"
     local specPart = (sName ~= "") and (" · " .. sName) or ""
-    DEFAULT_CHAT_FRAME:AddMessage("|cff4bd7f5[GeminiPetBridge v2]|r Active | Role: " .. rLabel .. specPart .. " (override: /gpb tank|heal|dps|auto)")
+    local mAct, mLvl, mOver, mSec, mDeaths = getMythicPlusInfo()
+    local mPart = ""
+    if mAct then
+        local mm = math.floor(mSec / 60)
+        local ss = mSec % 60
+        mPart = string.format(" | M+%d %s %02d:%02d (Deaths:%d)", mLvl, mOver and "OVERTIME +" or "REM", mm, ss, mDeaths)
+    end
+    DEFAULT_CHAT_FRAME:AddMessage("|cff4bd7f5[GeminiPetBridge v3]|r Active | Role: " .. rLabel .. specPart .. mPart .. " (override: /gpb tank|heal|dps|auto)")
 end
