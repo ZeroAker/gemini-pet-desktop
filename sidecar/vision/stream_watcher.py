@@ -13,6 +13,13 @@ import cv2
 import numpy as np
 
 from vision.privacy import evaluate_privacy
+from vision.wow_bridge import (
+    bridge_to_party_info,
+    bridge_to_resource_info,
+    decode_wow_bridge,
+    detect_bridge_fast_trigger,
+    merge_bridge_into_ocr_texts,
+)
 from vision.wow_vision import (
     build_wow_composite_image,
     detect_wow_party_blocks,
@@ -262,6 +269,7 @@ class StreamWatcher:
         self._rolling_buffer: deque[tuple[float, np.ndarray]] = deque(maxlen=3)
         self._prev_thumb_gray: np.ndarray | None = None
         self._prev_raw_bgr: np.ndarray | None = None
+        self._prev_wow_bridge: dict[str, Any] | None = None
         self._last_window_key: str = ""
         self._last_scout_at: float = 0.0
         self._last_trigger_at: float = 0.0
@@ -444,6 +452,16 @@ class StreamWatcher:
             ver_rois = ((wow_profile or {}).get("rois") or {}).get(wow_version or "") or {}
             roi_diff = compute_roi_max_diff(self._prev_raw_bgr, raw_bgr, ver_rois) if ver_rois else 0.0
 
+            # 0.05ms GeminiPetBridge decode & instant event fast-trigger (OT/death/boss/loot/zone!)
+            curr_bridge = decode_wow_bridge(raw_bgr) if wow_version else None
+            bridge_fast_evt: tuple[str, str] | None = None
+            if curr_bridge:
+                ctx.update_wow_bridge(curr_bridge)
+                bridge_fast_evt = detect_bridge_fast_trigger(self._prev_wow_bridge, curr_bridge)
+                self._prev_wow_bridge = curr_bridge
+            elif window_switched:
+                self._prev_wow_bridge = None
+
             self._prev_thumb_gray = gray
             self._prev_raw_bgr = raw_bgr
 
@@ -459,10 +477,11 @@ class StreamWatcher:
                 self._stats["last_roi_diff"] = round(roi_diff, 2)
                 self._stats["last_app"] = decision.foreground_title[:80]
 
-            # Gate 1: Static screen skip (0 GPU LLM cost)
+            # Gate 1: Static screen skip (0 GPU LLM cost — unless Bridge detected a critical instant event!)
             if (
                 not force_scout
                 and not window_switched
+                and bridge_fast_evt is None
                 and global_diff < float(cfg["diff_threshold"])
                 and roi_diff < float(cfg["roi_diff_threshold"])
             ):
@@ -470,9 +489,14 @@ class StreamWatcher:
                     self._stats["skipped_static"] += 1
                 return {"ok": True, "stage": "skipped_static", "global_diff": round(global_diff, 2), "roi_diff": round(roi_diff, 2)}
 
-            # Gate 1.5: Respect normal scout interval (e.g. 3s), UNLESS a big ROI/window spike occurs (Fast-Path!)
+            # Gate 1.5: Respect normal scout interval (e.g. 3s), UNLESS a big ROI/window spike OR Bridge event occurs!
             interval_sec = float(cfg.get("interval_sec", 3.0))
-            is_spike = window_switched or roi_diff >= max(8.0, float(cfg["roi_diff_threshold"]) * 3.0) or global_diff >= max(14.0, float(cfg["diff_threshold"]) * 6.0)
+            is_spike = (
+                window_switched
+                or bridge_fast_evt is not None
+                or roi_diff >= max(8.0, float(cfg["roi_diff_threshold"]) * 3.0)
+                or global_diff >= max(14.0, float(cfg["diff_threshold"]) * 6.0)
+            )
             if not force_scout and not is_spike and self._last_scout_at > 0 and (now_ts - self._last_scout_at) < interval_sec:
                 return {"ok": True, "stage": "interval_wait"}
 
@@ -519,15 +543,20 @@ class StreamWatcher:
             ollama_url = str(overrides.get("ollama_url") or "") or None
             model_name = str(overrides.get("model") or "") or None
 
-            scout_res, scout_ms = ctx.vlm.scout_frame(
-                scout_b64,
-                stage1_mode=used_mode,
-                app_identity=effective_identity,
-                wow_version=wow_version,
-                sensitivity=sensitivity,
-                ollama_url=ollama_url,
-                model=model_name,
-            )
+            if bridge_fast_evt is not None and not force_stage2:
+                used_mode = "bridge_fast"
+                scout_res = {"trigger": True, "event_type": bridge_fast_evt[0], "reason": bridge_fast_evt[1]}
+                scout_ms = 0.1
+            else:
+                scout_res, scout_ms = ctx.vlm.scout_frame(
+                    scout_b64,
+                    stage1_mode=used_mode,
+                    app_identity=effective_identity,
+                    wow_version=wow_version,
+                    sensitivity=sensitivity,
+                    ollama_url=ollama_url,
+                    model=model_name,
+                )
             with self._lock:
                 self._stats["scout_calls"] += 1
                 self._stats["last_scout_ms"] = round(scout_ms, 1)
@@ -598,26 +627,38 @@ class StreamWatcher:
             wow_ocr_ms = 0.0
             wow_party_info: dict[str, Any] | None = None
             wow_resource_info: dict[str, Any] | None = None
+            wow_bridge_info: dict[str, Any] | None = None
 
             if use_wow and wow_version and wow_profile is not None:
                 vlm_img_b64 = hires_base_b64
-                if ver_rois and hires_raw_bgr is not None:
-                    wow_party_info = detect_wow_party_blocks(hires_raw_bgr, ver_rois.get("PARTY")) if "PARTY" in ver_rois else None
-                    wow_ocr_texts, wow_ocr_ms = ctx.wow_ocr.read_wow_rois(hires_raw_bgr, ver_rois)
-                    wow_resource_info = (
-                        detect_wow_resource_bar(hires_raw_bgr, ver_rois.get("RESOURCE"), wow_ocr_texts.get("RESOURCE", ""))
-                        if "RESOURCE" in ver_rois
-                        else None
-                    )
-                    vlm_img_b64, hires_w, hires_h, wow_roi_slots = build_wow_composite_image(
-                        hires_raw_bgr,
-                        ver_rois,
-                        overview_max_width=min(1152, hires_w),
-                        overview_max_height=min(648, hires_h),
-                        jpeg_quality=max(90, ctx.settings.capture.jpeg_quality),
-                        use_hud_strip=bool(wow_profile.get("use_hud_strip", True)),
-                        party_info=wow_party_info,
-                    )
+                if hires_raw_bgr is not None:
+                    wow_bridge_info = decode_wow_bridge(hires_raw_bgr) or curr_bridge
+                    if wow_bridge_info:
+                        ctx.update_wow_bridge(wow_bridge_info)
+                        wow_party_info = bridge_to_party_info(wow_bridge_info)
+                        wow_resource_info = bridge_to_resource_info(wow_bridge_info)
+                        ocr_rois = {k: v for k, v in ver_rois.items() if k in ("DPS", "ALERT")}
+                        if ocr_rois:
+                            wow_ocr_texts, wow_ocr_ms = ctx.wow_ocr.read_wow_rois(hires_raw_bgr, ocr_rois)
+                        wow_ocr_texts = merge_bridge_into_ocr_texts(wow_bridge_info, wow_ocr_texts)
+                    elif ver_rois:
+                        wow_party_info = detect_wow_party_blocks(hires_raw_bgr, ver_rois.get("PARTY")) if "PARTY" in ver_rois else None
+                        wow_ocr_texts, wow_ocr_ms = ctx.wow_ocr.read_wow_rois(hires_raw_bgr, ver_rois)
+                        wow_resource_info = (
+                            detect_wow_resource_bar(hires_raw_bgr, ver_rois.get("RESOURCE"), wow_ocr_texts.get("RESOURCE", ""))
+                            if "RESOURCE" in ver_rois
+                            else None
+                        )
+                    if ver_rois:
+                        vlm_img_b64, hires_w, hires_h, wow_roi_slots = build_wow_composite_image(
+                            hires_raw_bgr,
+                            ver_rois,
+                            overview_max_width=min(1152, hires_w),
+                            overview_max_height=min(648, hires_h),
+                            jpeg_quality=max(90, ctx.settings.capture.jpeg_quality),
+                            use_hud_strip=bool(wow_profile.get("use_hud_strip", True)),
+                            party_info=wow_party_info,
+                        )
                 few_shots = (
                     ctx.wow_samples.select_few_shot(wow_version, int(wow_profile.get("max_few_shot", 2)))
                     if wow_profile.get("use_few_shot", True)
@@ -641,6 +682,7 @@ class StreamWatcher:
                     ocr_texts=wow_ocr_texts,
                     party_info=wow_party_info,
                     resource_info=wow_resource_info,
+                    bridge_info=wow_bridge_info,
                     few_shot_samples=few_shots,
                     proactive=True,
                     sensitivity=sensitivity,

@@ -29,6 +29,12 @@ from vision.debug_ui import DEBUG_HTML
 from vision.privacy import evaluate_privacy
 from vision.stream_watcher import StreamConfigStore, StreamWatcher
 from vision.vlm_client import LocalVlmClient, get_default_vlm_prompts_dict, normalize_vlm_prompts
+from vision.wow_bridge import (
+    bridge_to_party_info,
+    bridge_to_resource_info,
+    decode_wow_bridge,
+    merge_bridge_into_ocr_texts,
+)
 from vision.wow_ocr import WinRtOcrWorker
 from vision.wow_vision import (
     WowGoldenSampleStore,
@@ -90,7 +96,50 @@ class VisionServiceContext:
         self._frame_order: deque[str] = deque()
         self._frame_cache: dict[str, dict[str, Any]] = {}
         self._max_cached_frames = 20
+        self._bridge_lock = threading.Lock()
+        self._latest_wow_bridge: dict[str, Any] | None = None
+        self._latest_wow_bridge_ts: float = 0.0
         self.stream_watcher = StreamWatcher(config_store=self.stream_config, ctx_getter=lambda: self)
+
+    def update_wow_bridge(self, bridge: dict[str, Any] | None) -> None:
+        if not bridge or not bridge.get("ok"):
+            return
+        with self._bridge_lock:
+            self._latest_wow_bridge = dict(bridge)
+            self._latest_wow_bridge_ts = time.time()
+
+    def get_live_wow_telemetry(self, *, max_age_sec: float = 1.5, force_refresh: bool = False) -> dict[str, Any]:
+        """Return latest GeminiPetBridge live telemetry (refreshes via 3ms DXGI capture if stale)."""
+        with self._bridge_lock:
+            cached = dict(self._latest_wow_bridge) if self._latest_wow_bridge else None
+            age = (time.time() - self._latest_wow_bridge_ts) if self._latest_wow_bridge_ts > 0 else 9999.0
+        if not force_refresh and cached is not None and age <= max_age_sec:
+            return {"ok": True, "bridge_active": True, "age_sec": round(age, 2), "telemetry": cached}
+
+        decision = evaluate_privacy(self.settings.privacy)
+        if decision.blocked:
+            return {"ok": False, "bridge_active": False, "blocked": True, "reason": decision.reason}
+        wow_ver = detect_wow_version(decision.foreground_process, decision.foreground_exe_path, decision.foreground_title)
+        if not wow_ver:
+            if cached is not None:
+                return {"ok": True, "bridge_active": False, "stale": True, "age_sec": round(age, 2), "telemetry": cached, "note": "WoW is not currently the foreground window"}
+            return {"ok": True, "bridge_active": False, "telemetry": None, "note": "WoW is not currently the foreground window"}
+
+        try:
+            img = self.capturer.capture(
+                decision,
+                detail=False,
+                crop_mode_override=self.settings.capture.crop_mode,
+                check_diff=False,
+                include_raw_bgr=True,
+            )
+            bridge = decode_wow_bridge(img.raw_bgr)
+            if bridge:
+                self.update_wow_bridge(bridge)
+                return {"ok": True, "bridge_active": True, "age_sec": 0.0, "telemetry": bridge}
+        except Exception as exc:
+            logger.warning("On-demand telemetry refresh failed: %s", exc)
+        return {"ok": True, "bridge_active": False, "telemetry": cached, "age_sec": round(age, 2) if cached else -1, "note": "GeminiPetBridge addon not detected in top-left corner"}
 
     def _get_settings_mtime(self) -> float:
         try:
@@ -276,13 +325,23 @@ class VisionServiceContext:
         tmp_profile = sanitize_wow_profile({"rois": {"forever": body.get("rois") or {}}})
         rois = tmp_profile["rois"]["forever"]
         use_strip = bool(body.get("use_hud_strip", True))
-        party_info = detect_wow_party_blocks(raw_bgr, rois.get("PARTY")) if "PARTY" in rois else None
-        ocr_texts, ocr_ms = self.wow_ocr.read_wow_rois(raw_bgr, rois)
-        resource_info = (
-            detect_wow_resource_bar(raw_bgr, rois.get("RESOURCE"), ocr_texts.get("RESOURCE", ""))
-            if "RESOURCE" in rois
-            else None
-        )
+        bridge_info = decode_wow_bridge(raw_bgr)
+        if bridge_info:
+            self.update_wow_bridge(bridge_info)
+            party_info = bridge_to_party_info(bridge_info)
+            # Only run OCR on DPS/ALERT when bridge already supplies exact ZONE/PLAYER/TARGET/ToT/RESOURCE
+            ocr_rois = {k: v for k, v in rois.items() if k in ("DPS", "ALERT")}
+            ocr_texts, ocr_ms = self.wow_ocr.read_wow_rois(raw_bgr, ocr_rois) if ocr_rois else ({}, 0.0)
+            ocr_texts = merge_bridge_into_ocr_texts(bridge_info, ocr_texts)
+            resource_info = bridge_to_resource_info(bridge_info)
+        else:
+            party_info = detect_wow_party_blocks(raw_bgr, rois.get("PARTY")) if "PARTY" in rois else None
+            ocr_texts, ocr_ms = self.wow_ocr.read_wow_rois(raw_bgr, rois)
+            resource_info = (
+                detect_wow_resource_bar(raw_bgr, rois.get("RESOURCE"), ocr_texts.get("RESOURCE", ""))
+                if "RESOURCE" in rois
+                else None
+            )
         b64, w, h, slots = build_wow_composite_image(
             raw_bgr,
             rois,
@@ -292,7 +351,7 @@ class VisionServiceContext:
             use_hud_strip=use_strip,
             party_info=party_info,
         )
-        party_debug_b64 = build_party_debug_image(raw_bgr, rois.get("PARTY"), party_info) if party_info else ""
+        party_debug_b64 = build_party_debug_image(raw_bgr, rois.get("PARTY"), party_info) if (party_info and not bridge_info) else ""
         return {
             "ok": True,
             "image_base64": b64,
@@ -308,6 +367,7 @@ class VisionServiceContext:
             "party_confidence": party_info.get("confidence") if party_info else "none",
             "party_debug_base64": party_debug_b64,
             "resource_info": resource_info,
+            "bridge_info": bridge_info,
         }
 
     def record_log(self, entry: dict[str, Any]) -> None:
@@ -435,26 +495,38 @@ class VisionServiceContext:
         wow_ocr_ms = 0.0
         wow_party_info: dict[str, Any] | None = None
         wow_resource_info: dict[str, Any] | None = None
+        wow_bridge_info: dict[str, Any] | None = None
 
         if use_wow and wow_version and wow_profile is not None:
             ver_rois = (wow_profile.get("rois") or {}).get(wow_version) or {}
-            if ver_rois and img.raw_bgr is not None:
-                wow_party_info = detect_wow_party_blocks(img.raw_bgr, ver_rois.get("PARTY")) if "PARTY" in ver_rois else None
-                wow_ocr_texts, wow_ocr_ms = self.wow_ocr.read_wow_rois(img.raw_bgr, ver_rois)
-                wow_resource_info = (
-                    detect_wow_resource_bar(img.raw_bgr, ver_rois.get("RESOURCE"), wow_ocr_texts.get("RESOURCE", ""))
-                    if "RESOURCE" in ver_rois
-                    else None
-                )
-                vlm_img_b64, vlm_w, vlm_h, wow_roi_slots = build_wow_composite_image(
-                    img.raw_bgr,
-                    ver_rois,
-                    overview_max_width=min(1280, img.width),
-                    overview_max_height=min(720, img.height),
-                    jpeg_quality=max(90, self.settings.capture.jpeg_quality),
-                    use_hud_strip=bool(wow_profile.get("use_hud_strip", True)),
-                    party_info=wow_party_info,
-                )
+            if img.raw_bgr is not None:
+                wow_bridge_info = decode_wow_bridge(img.raw_bgr)
+                if wow_bridge_info:
+                    self.update_wow_bridge(wow_bridge_info)
+                    wow_party_info = bridge_to_party_info(wow_bridge_info)
+                    wow_resource_info = bridge_to_resource_info(wow_bridge_info)
+                    ocr_rois = {k: v for k, v in ver_rois.items() if k in ("DPS", "ALERT")}
+                    if ocr_rois:
+                        wow_ocr_texts, wow_ocr_ms = self.wow_ocr.read_wow_rois(img.raw_bgr, ocr_rois)
+                    wow_ocr_texts = merge_bridge_into_ocr_texts(wow_bridge_info, wow_ocr_texts)
+                elif ver_rois:
+                    wow_party_info = detect_wow_party_blocks(img.raw_bgr, ver_rois.get("PARTY")) if "PARTY" in ver_rois else None
+                    wow_ocr_texts, wow_ocr_ms = self.wow_ocr.read_wow_rois(img.raw_bgr, ver_rois)
+                    wow_resource_info = (
+                        detect_wow_resource_bar(img.raw_bgr, ver_rois.get("RESOURCE"), wow_ocr_texts.get("RESOURCE", ""))
+                        if "RESOURCE" in ver_rois
+                        else None
+                    )
+                if ver_rois:
+                    vlm_img_b64, vlm_w, vlm_h, wow_roi_slots = build_wow_composite_image(
+                        img.raw_bgr,
+                        ver_rois,
+                        overview_max_width=min(1280, img.width),
+                        overview_max_height=min(720, img.height),
+                        jpeg_quality=max(90, self.settings.capture.jpeg_quality),
+                        use_hud_strip=bool(wow_profile.get("use_hud_strip", True)),
+                        party_info=wow_party_info,
+                    )
             few_shots = (
                 self.wow_samples.select_few_shot(wow_version, int(wow_profile.get("max_few_shot", 2)))
                 if wow_profile.get("use_few_shot", True)
@@ -478,6 +550,7 @@ class VisionServiceContext:
                 ocr_texts=wow_ocr_texts,
                 party_info=wow_party_info,
                 resource_info=wow_resource_info,
+                bridge_info=wow_bridge_info,
                 few_shot_samples=few_shots,
                 proactive=False,
                 user_prompt=user_prompt,
@@ -636,26 +709,38 @@ class VisionServiceContext:
         wow_ocr_ms = 0.0
         wow_party_info: dict[str, Any] | None = None
         wow_resource_info: dict[str, Any] | None = None
+        wow_bridge_info: dict[str, Any] | None = None
 
         if use_wow and wow_version and wow_profile is not None:
             ver_rois = (wow_profile.get("rois") or {}).get(wow_version) or {}
-            if ver_rois and img.raw_bgr is not None:
-                wow_party_info = detect_wow_party_blocks(img.raw_bgr, ver_rois.get("PARTY")) if "PARTY" in ver_rois else None
-                wow_ocr_texts, wow_ocr_ms = self.wow_ocr.read_wow_rois(img.raw_bgr, ver_rois)
-                wow_resource_info = (
-                    detect_wow_resource_bar(img.raw_bgr, ver_rois.get("RESOURCE"), wow_ocr_texts.get("RESOURCE", ""))
-                    if "RESOURCE" in ver_rois
-                    else None
-                )
-                vlm_img_b64, vlm_w, vlm_h, wow_roi_slots = build_wow_composite_image(
-                    img.raw_bgr,
-                    ver_rois,
-                    overview_max_width=min(1152, img.width),
-                    overview_max_height=min(648, img.height),
-                    jpeg_quality=max(90, self.settings.capture.jpeg_quality),
-                    use_hud_strip=bool(wow_profile.get("use_hud_strip", True)),
-                    party_info=wow_party_info,
-                )
+            if img.raw_bgr is not None:
+                wow_bridge_info = decode_wow_bridge(img.raw_bgr)
+                if wow_bridge_info:
+                    self.update_wow_bridge(wow_bridge_info)
+                    wow_party_info = bridge_to_party_info(wow_bridge_info)
+                    wow_resource_info = bridge_to_resource_info(wow_bridge_info)
+                    ocr_rois = {k: v for k, v in ver_rois.items() if k in ("DPS", "ALERT")}
+                    if ocr_rois:
+                        wow_ocr_texts, wow_ocr_ms = self.wow_ocr.read_wow_rois(img.raw_bgr, ocr_rois)
+                    wow_ocr_texts = merge_bridge_into_ocr_texts(wow_bridge_info, wow_ocr_texts)
+                elif ver_rois:
+                    wow_party_info = detect_wow_party_blocks(img.raw_bgr, ver_rois.get("PARTY")) if "PARTY" in ver_rois else None
+                    wow_ocr_texts, wow_ocr_ms = self.wow_ocr.read_wow_rois(img.raw_bgr, ver_rois)
+                    wow_resource_info = (
+                        detect_wow_resource_bar(img.raw_bgr, ver_rois.get("RESOURCE"), wow_ocr_texts.get("RESOURCE", ""))
+                        if "RESOURCE" in ver_rois
+                        else None
+                    )
+                if ver_rois:
+                    vlm_img_b64, vlm_w, vlm_h, wow_roi_slots = build_wow_composite_image(
+                        img.raw_bgr,
+                        ver_rois,
+                        overview_max_width=min(1152, img.width),
+                        overview_max_height=min(648, img.height),
+                        jpeg_quality=max(90, self.settings.capture.jpeg_quality),
+                        use_hud_strip=bool(wow_profile.get("use_hud_strip", True)),
+                        party_info=wow_party_info,
+                    )
             few_shots = (
                 self.wow_samples.select_few_shot(wow_version, int(wow_profile.get("max_few_shot", 2)))
                 if wow_profile.get("use_few_shot", True)
@@ -679,6 +764,7 @@ class VisionServiceContext:
                 ocr_texts=wow_ocr_texts,
                 party_info=wow_party_info,
                 resource_info=wow_resource_info,
+                bridge_info=wow_bridge_info,
                 few_shot_samples=few_shots,
                 proactive=True,
                 sensitivity=sensitivity,
@@ -855,6 +941,10 @@ def make_handler(ctx: VisionServiceContext, server_ref: list[ThreadingHTTPServer
                     return
                 use_raw = "raw=1" in query_str
                 self._send_jpeg(cached["raw_jpeg"] if use_raw else cached["composite_jpeg"])
+                return
+            if path_only == "/v1/vision/wow/telemetry":
+                force_ref = "refresh=1" in query_str
+                self._send_json(200, ctx.get_live_wow_telemetry(force_refresh=force_ref))
                 return
             if path_only == "/v1/vision/wow/profile":
                 self._send_json(

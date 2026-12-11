@@ -1285,8 +1285,9 @@ def reconcile_wow_output(
     *,
     party_info: dict[str, Any] | None = None,
     resource_info: dict[str, Any] | None = None,
+    bridge_info: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], list[str], str, list[str]]:
-    """Apply character roster grounding, CV party/resource anchoring, Pet/ToT OT guard, and evidence synthesis."""
+    """Apply character roster grounding, Addon Bridge ground truth, CV anchoring, and evidence synthesis."""
     state = sanitize_wow_structured_state(raw_parsed)
     roster = [
         c
@@ -1294,13 +1295,15 @@ def reconcile_wow_output(
         if isinstance(c, dict) and c.get("version") in ("all", wow_version)
     ]
 
-    # Anchor party_count & group_mode when OpenCV confidently counted color blocks in [PARTY]
+    # Anchor party_count & group_mode when Addon Bridge or OpenCV confidently counted group size
     if party_info and int(party_info.get("count", -1)) >= 0:
         cv_count = int(party_info["count"])
         cv_mode = str(party_info.get("group_mode") or "unknown")
         cv_conf = str(party_info.get("confidence") or "none")
         state["party_count"] = cv_count
-        if cv_conf == "high" and cv_mode in ("party_5", "raid"):
+        if cv_conf == "bridge":
+            state["group_mode"] = cv_mode if cv_mode in ("solo", "party_5", "raid") else ("solo" if cv_count <= 1 else ("party_5" if cv_count <= 5 else "raid"))
+        elif cv_conf == "high" and cv_mode in ("party_5", "raid"):
             state["group_mode"] = cv_mode
         elif cv_count == 0 and state["group_mode"] == "unknown":
             state["group_mode"] = "solo"
@@ -1309,7 +1312,7 @@ def reconcile_wow_output(
     pet = state["pet"]
     te = state["target_entity"]
 
-    # Anchor player resource % / type / value from pure local CV+OCR [RESOURCE] sensor
+    # Anchor player resource % / type / value from Addon Bridge or pure local CV+OCR [RESOURCE] sensor
     res_label_zh = "資源"
     res_value_txt = ""
     if resource_info and int(resource_info.get("pct", -1)) >= 0:
@@ -1319,6 +1322,57 @@ def reconcile_wow_output(
         ps["resource_type"] = str(resource_info.get("type") or "unknown")
         if res_value_txt:
             ps["resource_value"] = res_value_txt
+
+    # Hard-lock 100% official in-game ground truth when GeminiPetBridge addon is active!
+    bridge_party_dead = -1
+    bridge_party_low = -1
+    if bridge_info and bridge_info.get("ok"):
+        state["telemetry_source"] = "addon_bridge"
+        if bridge_info.get("zone_name"):
+            state["zone_name"] = str(bridge_info["zone_name"])
+        bp = bridge_info.get("player") or {}
+        if bp.get("name"):
+            ps["name"] = str(bp["name"])
+        if int(bp.get("hp_pct", -1)) >= 0:
+            ps["hp_pct"] = int(bp["hp_pct"])
+        if int(bp.get("resource_pct", -1)) >= 0:
+            ps["resource_pct"] = int(bp["resource_pct"])
+            res_label_zh = str(bp.get("resource_label_zh") or res_label_zh)
+            res_value_txt = str(bp.get("resource_value") or res_value_txt)
+            ps["resource_type"] = str(bp.get("resource_type") or ps.get("resource_type") or "unknown")
+            if res_value_txt:
+                ps["resource_value"] = res_value_txt
+        if bp.get("status"):
+            ps["status"] = str(bp["status"])
+        bpet = bridge_info.get("pet") or {}
+        pet["present"] = bool(bpet.get("present"))
+        pet["hp_pct"] = int(bpet.get("hp_pct", -1)) if pet["present"] else -1
+        pet["status"] = str(bpet.get("status") or ("normal" if pet["present"] else "none"))
+        bt = bridge_info.get("target") or {}
+        if bt.get("exists"):
+            if bt.get("name"):
+                te["name"] = str(bt["name"])
+            if bt.get("kind") and bt["kind"] != "none":
+                te["kind"] = str(bt["kind"])
+            if int(bt.get("hp_pct", -1)) >= 0:
+                te["hp_pct"] = int(bt["hp_pct"])
+            if bt.get("target_of_target"):
+                te["target_of_target"] = str(bt["target_of_target"])
+            te["targeting_player"] = bool(bt.get("targeting_player"))
+        else:
+            te["name"] = ""
+            te["kind"] = "none"
+            te["hp_pct"] = -1
+            te["target_of_target"] = ""
+            te["targeting_player"] = False
+        if bridge_info.get("in_combat") and state["scene_mode"] in ("other", "open_world_travel", "city_idle"):
+            state["scene_mode"] = "dungeon_raid" if int(bridge_info.get("group_count", 0)) >= 2 else "combat"
+        if bp.get("is_dead"):
+            state["scene_mode"] = "dead_ghost"
+        bridge_party_dead = int(bridge_info.get("party_dead_count", -1))
+        bridge_party_low = int(bridge_info.get("party_low_hp_count", -1))
+        if int(bridge_info.get("loot_quality", 0)) >= 3 and not state["highlight_event"]:
+            state["highlight_event"] = f"拾取{bridge_info.get('loot_label_zh', '高品裝備')}"
 
     # Match player name against user's known character roster
     matched_char: dict[str, str] | None = None
@@ -1355,7 +1409,12 @@ def reconcile_wow_output(
     p_cnt = int(state.get("party_count", -1))
     if p_cnt >= 2:
         derived_label = "隊伍" if p_cnt <= 5 else "團隊"
-        group_part = f" · {derived_label}({p_cnt}人)"
+        extra_p = ""
+        if bridge_party_dead > 0:
+            extra_p += f"/{bridge_party_dead}人陣亡"
+        if bridge_party_low > 0:
+            extra_p += f"/{bridge_party_low}人殘血"
+        group_part = f" · {derived_label}({p_cnt}人{extra_p})"
     elif state["group_mode"] in group_map:
         group_part = f" · {group_map[state['group_mode']]}"
     else:
@@ -1421,8 +1480,8 @@ def reconcile_wow_output(
 
     # Detect Target of Target (ToT) / OT aggro warning on hostile targets
     tot_name = str(te.get("target_of_target") or "").strip()
-    is_ot_player = False
-    if tot_name and te["kind"] in ("boss", "elite", "rare", "mob"):
+    is_ot_player = bool(te.get("targeting_player"))
+    if not is_ot_player and tot_name and te["kind"] in ("boss", "elite", "rare", "mob"):
         tot_low = tot_name.lower()
         player_names = [n.lower() for n in ([ps["name"]] + [str(c.get("name") or "").strip() for c in roster]) if n]
         if any(pn == tot_low or pn in tot_low or tot_low in pn for pn in player_names):

@@ -9,6 +9,7 @@ import httpx
 
 from vision.config import VlmConfig
 from vision.privacy import redact_sensitive_text
+from vision.wow_bridge import bridge_to_prompt_block
 from vision.wow_vision import (
     WOW_GROUP_MODES,
     WOW_MOOD_HINTS,
@@ -534,6 +535,7 @@ class LocalVlmClient:
         ocr_texts: dict[str, str] | None = None,
         party_info: dict[str, Any] | None = None,
         resource_info: dict[str, Any] | None = None,
+        bridge_info: dict[str, Any] | None = None,
         few_shot_samples: list[dict[str, Any]] | None = None,
         proactive: bool = False,
         sensitivity: str = "balanced",
@@ -573,7 +575,11 @@ class LocalVlmClient:
                     "HIGH-PRECISION 4K LOSSLESS TRADITIONAL CHINESE OCR READINGS (Trust these exact Chinese character strokes over compressed image blur when reading names/zones/numbers; cross-check visually and ignore stray OCR symbols):\n"
                     + "\n".join(ocr_lines)
                 )
-        if party_info and int(party_info.get("count", -1)) >= 0:
+        if bridge_info and bridge_info.get("ok"):
+            b_block = bridge_to_prompt_block(bridge_info)
+            if b_block:
+                sys_parts.append(b_block)
+        if party_info and int(party_info.get("count", -1)) >= 0 and not (bridge_info and bridge_info.get("ok")):
             p_cnt = int(party_info["count"])
             p_mode = str(party_info.get("group_mode") or "unknown")
             p_conf = str(party_info.get("confidence") or "low")
@@ -656,6 +662,7 @@ class LocalVlmClient:
             profile,
             party_info=party_info,
             resource_info=resource_info,
+            bridge_info=bridge_info,
         )
         should_react = bool(raw_parsed.get("should_react", True)) if proactive else True
         if proactive and sens_key == "chatty" and wow_state["scene_mode"] != "loading_or_charselect":

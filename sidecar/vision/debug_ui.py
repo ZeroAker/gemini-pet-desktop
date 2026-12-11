@@ -998,12 +998,21 @@ DEBUG_HTML = """<!DOCTYPE html>
       document.getElementById('compositePreviewImg').src = 'data:image/jpeg;base64,' + data.image_base64;
       const statsEl = document.getElementById('compositePreviewStats');
       const parts = [];
-      if (data.party_count != null && data.party_count >= 0) {
+      if (data.bridge_info && data.bridge_info.ok) {
+        const b = data.bridge_info;
+        const bp = b.player || {};
+        const bt = b.target || {};
+        const bpet = b.pet || {};
+        const modeZh = b.group_count <= 1 ? '單人' : (b.group_count <= 5 ? '隊伍' : '團隊');
+        const tgtTxt = bt.exists ? ` ｜ 目標:${bt.name || bt.kind}(${bt.hp_pct}%)${bt.targeting_player ? ' ⚠️OT' : ''}` : '';
+        const petTxt = bpet.present ? ` ｜ 寵物:${bpet.hp_pct}%` : '';
+        parts.push(`🔌 GeminiPetBridge 官方API直連（零誤差）：${b.zone_name || '-'} · ${modeZh}(${b.group_count}人) ｜ ${bp.name || '主人'} HP ${bp.hp_pct}% · ${bp.resource_label_zh || '資源'} ${bp.resource_pct}%${bp.resource_value ? '(' + bp.resource_value + ')' : ''}${petTxt}${tgtTxt}`);
+      } else if (data.party_count != null && data.party_count >= 0) {
         const modeZh = data.party_count <= 1 ? '單人' : (data.party_count <= 5 ? '隊伍' : '團隊');
         const gridStr = (data.party_cols && data.party_rows) ? ` · ${data.party_cols}欄×${data.party_rows}列` : '';
         parts.push(`👥 [PARTY] OpenCV 色塊偵測：${data.party_count} 人 (${modeZh}${gridStr} · 信心度 ${data.party_confidence})`);
       }
-      if (data.resource_info && data.resource_info.pct != null && data.resource_info.pct >= 0) {
+      if (!data.bridge_info && data.resource_info && data.resource_info.pct != null && data.resource_info.pct >= 0) {
         parts.push(`💧 [RESOURCE] 純本地 CV+OCR（唔佔拼圖）：${data.resource_info.display}`);
       }
       const partyWrap = document.getElementById('partyDebugWrap');
