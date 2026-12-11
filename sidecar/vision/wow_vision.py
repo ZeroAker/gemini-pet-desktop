@@ -529,6 +529,16 @@ def detect_wow_party_blocks(
 
         raw_rows = _find_1d_runs(is_row_line)
         rows = [(y0, y1) for (y0, y1) in raw_rows if (y1 - y0 + 1) >= min_row_h]
+        # For 1-column stacks, drop irregular non-HUD flame/spell blobs BEFORE computing base_h / splitting
+        if len(cols_to_probe) == 1 and rows:
+            rows = [
+                (y0, y1)
+                for (y0, y1) in rows
+                if max(
+                    float(np.max(row_hl[max(0, y0 - 1) : min(ch, y0 + 2)])),
+                    float(np.max(row_hl[max(0, y1 - 1) : min(ch, y1 + 2)])),
+                ) >= 0.35
+            ]
         if not rows:
             return []
 
@@ -537,37 +547,50 @@ def detect_wow_party_blocks(
         split_rows: list[tuple[int, int]] = []
         for y0, y1 in rows:
             rh = y1 - y0 + 1
-            mult = int(round(rh / max(10.0, base_h)))
-            # Split fused 1-column stacks (e.g. aggro glow or bright gaps bridging adjacent party bars)
-            if mult < 2 and len(rows) == 1 and len(cols_to_probe) == 1 and (rh / float(sw)) > 0.62:
+            # Candidate split counts k for any vertically-fused band:
+            # - For 1-col tall bands (rh/sw > 0.62) or bands >= 1.65 * base_h, test both floor & ceil
+            #   multiples (handles e.g. 4 fused bars of 31px vs 1 aggro-glow bar of 36px where 125/36=3.47!).
+            k_cands: list[int] = []
+            if len(cols_to_probe) == 1 and (rh / float(sw)) > 0.62:
+                k_lo = max(2, int(rh // max(12.0, base_h * 1.15))) if base_h / float(sw) <= 0.58 else 2
+                k_hi = min(5, max(k_lo, int(np.ceil(rh / max(10.0, min(base_h, sw * 0.48) * 0.80)))))
+                k_cands = list(range(k_lo, k_hi + 1))
+            elif rh >= base_h * 1.78:
+                k_cands = [max(2, int(round(rh / max(10.0, base_h))))]
+
+            if k_cands:
                 best_k_cuts: list[int] | None = None
                 best_k_score = 0.0
-                for k_try in range(2, 6):
+                min_asp = 1.35 if sw >= 38 else 0.78
+                for k_try in k_cands:
                     est_h = rh / float(k_try)
-                    min_asp = 1.35 if sw >= 38 else 0.78
-                    if est_h < min_row_h or (sw / est_h) < min_asp or (sw / est_h) > 5.8:
+                    if est_h < min_row_h:
+                        continue
+                    if len(cols_to_probe) == 1 and ((sw / est_h) < min_asp or (sw / est_h) > 5.8):
                         continue
                     cuts = [y0]
                     scores_k: list[float] = []
                     ok_k = True
+                    tol_y = max(4, int(round(est_h * 0.25)))
                     for m in range(1, k_try):
                         ty = y0 + int(round(rh * m / float(k_try)))
-                        lo = max(cuts[-1] + 8, ty - max(4, int(round(est_h * 0.25))))
-                        hi = min(y1 - 8, ty + max(4, int(round(est_h * 0.25))))
+                        lo = max(cuts[-1] + 8, ty - tol_y)
+                        hi = min(y1 - 8, ty + tol_y)
                         if lo > hi:
                             ok_k = False
                             break
                         win = row_gap_score[lo : hi + 1]
                         by = lo + int(np.argmax(win))
                         pk = float(win[by - lo])
-                        if pk < 0.45:
+                        if pk < (0.45 if len(cols_to_probe) == 1 else 0.35):
                             ok_k = False
                             break
                         scores_k.append(pk)
                         cuts.append(by)
                     cuts.append(y1)
                     if ok_k and scores_k:
-                        sc = (0.50 * float(np.mean(scores_k)) + 0.50 * float(np.min(scores_k))) * (1.0 + 0.22 * (k_try - 2))
+                        # Reward strong uniform cuts and prefer matching the real single-bar pitch
+                        sc = (0.50 * float(np.mean(scores_k)) + 0.50 * float(np.min(scores_k))) * (1.0 + 0.18 * (k_try - 2))
                         if sc > best_k_score:
                             best_k_score = sc
                             best_k_cuts = cuts
@@ -575,31 +598,6 @@ def detect_wow_party_blocks(
                     for i in range(len(best_k_cuts) - 1):
                         sy0 = best_k_cuts[i] + (1 if i > 0 else 0)
                         sy1 = best_k_cuts[i + 1] - (1 if i < len(best_k_cuts) - 2 else 0)
-                        if sy1 - sy0 + 1 >= min_row_h:
-                            split_rows.append((sy0, sy1))
-                    continue
-
-            if mult >= 2 and rh >= base_h * 1.72:
-                cuts = [y0]
-                valid_cuts = True
-                for k in range(1, mult):
-                    ty = y0 + int(round(rh * k / float(mult)))
-                    lo = max(cuts[-1] + 8, ty - max(4, int(round(base_h * 0.28))))
-                    hi = min(y1 - 8, ty + max(4, int(round(base_h * 0.28))))
-                    if lo > hi:
-                        valid_cuts = False
-                        break
-                    win = row_gap_score[lo : hi + 1]
-                    by = lo + int(np.argmax(win))
-                    if float(win[by - lo]) < 0.35:
-                        valid_cuts = False
-                        break
-                    cuts.append(by)
-                cuts.append(y1)
-                if valid_cuts:
-                    for i in range(len(cuts) - 1):
-                        sy0 = cuts[i] + (1 if i > 0 else 0)
-                        sy1 = cuts[i + 1] - (1 if i < len(cuts) - 2 else 0)
                         if sy1 - sy0 + 1 >= min_row_h:
                             split_rows.append((sy0, sy1))
                 else:
@@ -676,10 +674,22 @@ def detect_wow_party_blocks(
             if float(np.mean(h_bound)) < 0.40:
                 return [], [], 0.0
 
-        # Single-column guard: tightly spaced run + crisp left/right border + flat interior + crisp h_lines
+        # Single-column guard: tightly spaced run + crisp left & right borders + flat interior + per-row crisp h_lines
         if len(cols) == 1:
             x0, x1 = cols[0]
+            # Filter out non-HUD flame/spell blobs riding above/below real bars: EVERY row must have
+            # its own crisp straight horizontal border (prevents fire/AoE from piggybacking on real bars!)
+            valid_h_rows: list[tuple[int, int]] = []
+            for y0, y1 in rows:
+                t_hl = float(np.max(np.mean(h_lines[max(0, y0 - 1) : min(ch, y0 + 2), x0 : x1 + 1], axis=1)))
+                b_hl = float(np.max(np.mean(h_lines[max(0, y1 - 1) : min(ch, y1 + 2), x0 : x1 + 1], axis=1)))
+                if max(t_hl, b_hl) >= 0.35:
+                    valid_h_rows.append((y0, y1))
+            rows = valid_h_rows
+            if not rows:
+                return [], [], 0.0
             if len(rows) >= 2:
+                med_rh = float(np.median([y1 - y0 + 1 for (y0, y1) in rows]))
                 best_run = [rows[0]]
                 curr_run = [rows[0]]
                 for r in rows[1:]:
@@ -696,10 +706,29 @@ def detect_wow_party_blocks(
             act_y = np.zeros(ch, dtype=bool)
             for y0, y1 in rows:
                 act_y[y0 : y1 + 1] = True
-            l_edge = float(np.max(np.mean(dx[act_y, max(1, x0 - 2) : min(cw, x0 + 3)] >= 20, axis=0))) if x0 > 0 else 0.0
-            r_edge = float(np.max(np.mean(dx[act_y, max(1, x1 - 2) : min(cw, x1 + 3)] >= 20, axis=0))) if x1 < cw - 1 else 0.0
+            both_dx = (dx >= 20) | (dx2 >= 24)
+            l_edge = float(np.max(np.mean(both_dx[act_y, max(1, x0 - 2) : min(cw, x0 + 3)], axis=0))) if x0 > 0 else 0.0
+            r_edge = float(np.max(np.mean(both_dx[act_y, max(1, x1 - 2) : min(cw, x1 + 3)], axis=0))) if x1 < cw - 1 else 0.0
             if max(l_edge, r_edge) < 0.55:
                 return [], [], 0.0
+            # Every interior vertical edge (not touching ROI boundary) MUST be a real border — forbids
+            # slicing a wide 5-man bar in half so flames/spells above one half can add fake extra rows!
+            if x0 > 2 and l_edge < 0.42:
+                return [], [], 0.0
+            if x1 < cw - 3 and r_edge < 0.42:
+                return [], [], 0.0
+            # Per-row crisp vertical border check: every bar in a 1-col stack must share the real
+            # straight left/right UI border (kills curved flames/AoE sitting directly above Bar 1!)
+            if x0 > 2 or x1 < cw - 3:
+                edged_rows: list[tuple[int, int]] = []
+                for y0, y1 in rows:
+                    rl = float(np.max(np.mean(both_dx[y0 : y1 + 1, max(1, x0 - 2) : min(cw, x0 + 3)], axis=0))) if x0 > 2 else 1.0
+                    rr = float(np.max(np.mean(both_dx[y0 : y1 + 1, max(1, x1 - 2) : min(cw, x1 + 3)], axis=0))) if x1 < cw - 3 else 1.0
+                    if rl >= 0.40 and rr >= 0.40:
+                        edged_rows.append((y0, y1))
+                rows = edged_rows
+                if not rows:
+                    return [], [], 0.0
             int_vl = float(np.median(np.mean(v_lines[act_y, min(x1, x0 + 4) : max(x0 + 5, x1 - 3)], axis=0)))
             if int_vl > 0.25:
                 return [], [], 0.0
@@ -708,7 +737,7 @@ def detect_wow_party_blocks(
                 t_hl = float(np.max(np.mean(h_lines[max(0, y0 - 1) : min(ch, y0 + 2), x0 : x1 + 1], axis=1)))
                 b_hl = float(np.max(np.mean(h_lines[max(0, y1 - 1) : min(ch, y1 + 2), x0 : x1 + 1], axis=1)))
                 h_bound.append(max(t_hl, b_hl))
-            min_hb = 0.45 if len(rows) <= 2 else 0.35
+            min_hb = 0.45 if len(rows) <= 2 else 0.40
             if float(np.mean(h_bound)) < min_hb:
                 return [], [], 0.0
 
