@@ -273,6 +273,7 @@ class StreamWatcher:
         self._last_window_key: str = ""
         self._last_scout_at: float = 0.0
         self._last_trigger_at: float = 0.0
+        self._last_death_react_at: float = 0.0
         self._last_scout_jpeg: bytes | None = None
 
         self._stats: dict[str, Any] = {
@@ -452,15 +453,20 @@ class StreamWatcher:
             ver_rois = ((wow_profile or {}).get("rois") or {}).get(wow_version or "") or {}
             roi_diff = compute_roi_max_diff(self._prev_raw_bgr, raw_bgr, ver_rois) if ver_rois else 0.0
 
-            # 0.05ms GeminiPetBridge decode & instant event fast-trigger (OT/death/boss/loot/zone!)
+            # 0.05ms GeminiPetBridge decode & instant event fast-trigger (death/OT/tank-lost-aggro/boss/loot/zone!)
             curr_bridge = decode_wow_bridge(raw_bgr) if wow_version else None
-            bridge_fast_evt: tuple[str, str] | None = None
+            bridge_fast_evt: tuple[str, str, bool] | None = None
             if curr_bridge:
                 ctx.update_wow_bridge(curr_bridge)
                 bridge_fast_evt = detect_bridge_fast_trigger(self._prev_wow_bridge, curr_bridge)
                 self._prev_wow_bridge = curr_bridge
             elif window_switched:
                 self._prev_wow_bridge = None
+
+            bypass_cooldown = bool(bridge_fast_evt and bridge_fast_evt[2])
+            if bypass_cooldown and (time.time() - self._last_death_react_at) < 6.0:
+                bypass_cooldown = False
+                bridge_fast_evt = None
 
             self._prev_thumb_gray = gray
             self._prev_raw_bgr = raw_bgr
@@ -500,8 +506,13 @@ class StreamWatcher:
             if not force_scout and not is_spike and self._last_scout_at > 0 and (now_ts - self._last_scout_at) < interval_sec:
                 return {"ok": True, "stage": "interval_wait"}
 
-            # Gate 2: Cooldown check (buffer already updated above so strip stays fresh!)
-            if not force_scout and self._last_trigger_at > 0 and (now_ts - self._last_trigger_at) < int(cfg["react_cooldown_sec"]):
+            # Gate 2: Cooldown check (Player Death event BYPASSES cooldown immediately!)
+            if (
+                not force_scout
+                and not bypass_cooldown
+                and self._last_trigger_at > 0
+                and (now_ts - self._last_trigger_at) < int(cfg["react_cooldown_sec"])
+            ):
                 with self._lock:
                     self._stats["skipped_cooldown"] += 1
                 return {"ok": True, "stage": "skipped_cooldown"}
@@ -544,8 +555,13 @@ class StreamWatcher:
             model_name = str(overrides.get("model") or "") or None
 
             if bridge_fast_evt is not None and not force_stage2:
-                used_mode = "bridge_fast"
-                scout_res = {"trigger": True, "event_type": bridge_fast_evt[0], "reason": bridge_fast_evt[1]}
+                used_mode = "bridge_death_instant" if bypass_cooldown else "bridge_fast"
+                scout_res = {
+                    "trigger": True,
+                    "event_type": bridge_fast_evt[0],
+                    "reason": bridge_fast_evt[1],
+                    "bypass_cooldown": bypass_cooldown,
+                }
                 scout_ms = 0.1
             else:
                 scout_res, scout_ms = ctx.vlm.scout_frame(
@@ -729,11 +745,18 @@ class StreamWatcher:
 
             hires_total_ms = (time.perf_counter() - t_hi) * 1000.0
             self._last_trigger_at = time.time()
+            if bypass_cooldown:
+                self._last_death_react_at = self._last_trigger_at
+
+            final_summary = str(parsed.get("summary") or "").strip()
+            if bypass_cooldown and not final_summary:
+                final_summary = "主人剛剛在魔獸世界中角色陣亡／變成靈魂狀態！"
 
             event_payload: dict[str, Any] = {
                 "ok": True,
                 "source": "stream_2stage",
-                "should_react": True if force_stage2 else bool(parsed.get("should_react", True)),
+                "should_react": True if (force_stage2 or bypass_cooldown) else bool(parsed.get("should_react", True)),
+                "bypass_cooldown": bypass_cooldown,
                 "scout_event": scout_res.get("event_type", "interesting_moment"),
                 "scout_reason": scout_res.get("reason", ""),
                 "scout_mode": used_mode,
@@ -742,9 +765,9 @@ class StreamWatcher:
                 "app_identity": effective_identity,
                 "process_name": decision.foreground_process,
                 "visible_evidence": parsed.get("visible_evidence", []),
-                "summary": parsed.get("summary", ""),
+                "summary": final_summary,
                 "keywords": parsed.get("keywords", []),
-                "mood_hint": parsed.get("mood_hint", "excited"),
+                "mood_hint": parsed.get("mood_hint") or ("caring" if bypass_cooldown else "excited"),
                 "resolution": f"{hires_w}x{hires_h}",
                 "crop_applied": img.crop_applied,
                 "elapsed_ms": round(scout_ms + hires_total_ms, 1),

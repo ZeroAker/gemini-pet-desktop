@@ -1330,9 +1330,20 @@ def reconcile_wow_output(
         state["telemetry_source"] = "addon_bridge"
         if bridge_info.get("zone_name"):
             state["zone_name"] = str(bridge_info["zone_name"])
+        bg_cnt = int(bridge_info.get("group_count", -1))
+        if bg_cnt >= 0:
+            state["party_count"] = bg_cnt
+            state["group_mode"] = "solo" if bg_cnt <= 1 else ("party_5" if bg_cnt <= 5 else "raid")
         bp = bridge_info.get("player") or {}
         if bp.get("name"):
             ps["name"] = str(bp["name"])
+        if bp.get("role") and bp.get("role") != "unknown":
+            ps["role"] = str(bp["role"])
+            ps["role_zh"] = str(bp.get("role_zh") or "")
+        if bp.get("class_zh"):
+            ps["class_zh"] = str(bp["class_zh"])
+        if bp.get("spec_name"):
+            ps["spec_name"] = str(bp["spec_name"])
         if int(bp.get("hp_pct", -1)) >= 0:
             ps["hp_pct"] = int(bp["hp_pct"])
         if int(bp.get("resource_pct", -1)) >= 0:
@@ -1359,12 +1370,14 @@ def reconcile_wow_output(
             if bt.get("target_of_target"):
                 te["target_of_target"] = str(bt["target_of_target"])
             te["targeting_player"] = bool(bt.get("targeting_player"))
+            te["tank_lost_aggro"] = bool(bt.get("tank_lost_aggro"))
         else:
             te["name"] = ""
             te["kind"] = "none"
             te["hp_pct"] = -1
             te["target_of_target"] = ""
             te["targeting_player"] = False
+            te["tank_lost_aggro"] = False
         if bridge_info.get("in_combat") and state["scene_mode"] in ("other", "open_world_travel", "city_idle"):
             state["scene_mode"] = "dungeon_raid" if int(bridge_info.get("group_count", 0)) >= 2 else "combat"
         if bp.get("is_dead"):
@@ -1422,10 +1435,23 @@ def reconcile_wow_output(
     evidence.append(f"場景：{scene_zh}{zone_part}{group_part}")
 
     player_bits: list[str] = []
+    p_class_zh = str(ps.get("class_zh") or (matched_char.get("class") if matched_char else "") or "").strip()
+    p_spec_name = str(ps.get("spec_name") or "").strip()
+    p_role_key = str(ps.get("role") or "").strip().lower()
+    if not p_role_key and matched_char and matched_char.get("role"):
+        r_low = str(matched_char.get("role") or "").strip().lower()
+        if "tank" in r_low or "坦" in r_low:
+            p_role_key = "tank"
+        elif "heal" in r_low or "補" in r_low or "治" in r_low:
+            p_role_key = "healer"
+        elif "dps" in r_low or "輸" in r_low:
+            p_role_key = "damager"
+    p_role_zh = str(ps.get("role_zh") or {"tank": "坦克", "healer": "治療", "damager": "輸出"}.get(p_role_key, "")).strip()
     if ps["name"]:
-        if matched_char and matched_char.get("class"):
-            role_txt = f"/{matched_char['role']}" if matched_char.get("role") else ""
-            player_bits.append(f"{ps['name']}({matched_char['class']}{role_txt})")
+        spec_join = "·".join([x for x in (p_class_zh, p_spec_name) if x])
+        role_suf = f"/{p_role_zh}" if p_role_zh else ""
+        if spec_join or role_suf:
+            player_bits.append(f"{ps['name']}({spec_join}{role_suf})")
         else:
             player_bits.append(ps["name"])
     if ps["hp_pct"] >= 0:
@@ -1478,15 +1504,17 @@ def reconcile_wow_output(
         if pet_bits:
             evidence.append("寵物：" + " ".join(pet_bits))
 
-    # Detect Target of Target (ToT) / OT aggro warning on hostile targets
+    # Role-aware Target of Target (ToT) / Aggro / OT detection (inverted for Tank vs DPS/Healer!)
     tot_name = str(te.get("target_of_target") or "").strip()
-    is_ot_player = bool(te.get("targeting_player"))
-    if not is_ot_player and tot_name and te["kind"] in ("boss", "elite", "rare", "mob"):
+    is_targeting_player = bool(te.get("targeting_player"))
+    is_tank_lost_aggro = bool(te.get("tank_lost_aggro"))
+    if not is_targeting_player and tot_name and te["kind"] in ("boss", "elite", "rare", "mob"):
         tot_low = tot_name.lower()
         player_names = [n.lower() for n in ([ps["name"]] + [str(c.get("name") or "").strip() for c in roster]) if n]
         if any(pn == tot_low or pn in tot_low or tot_low in pn for pn in player_names):
-            is_ot_player = True
-    te["targeting_player"] = is_ot_player
+            is_targeting_player = True
+    te["targeting_player"] = is_targeting_player
+    in_group_now = p_cnt >= 2 or state.get("group_mode") in ("party_5", "raid")
 
     if te["name"] and te["kind"] != "none":
         kind_zh = {
@@ -1500,8 +1528,19 @@ def reconcile_wow_output(
         hp_str = f" 血量{te['hp_pct']}%" if te["hp_pct"] >= 0 else ""
         label_k = f"({kind_zh})" if kind_zh else ""
         tot_str = ""
-        if is_ot_player:
-            tot_str = " ⚠️正攻擊主人(仇恨/OT)"
+        if te["kind"] in ("boss", "elite", "rare", "mob") and in_group_now:
+            if p_role_key == "tank":
+                if is_tank_lost_aggro:
+                    tot_str = f" ⚠️甩仇恨/隊友OT(目標打緊:{tot_name or '隊友'})"
+                elif is_targeting_player:
+                    tot_str = " 🛡️正扛怪中(坦克仇恨穩)"
+                elif tot_name:
+                    tot_str = f" → 目標:{tot_name}"
+            else:
+                if is_targeting_player:
+                    tot_str = " ⚠️正攻擊主人(輸出/治療OT警告)"
+                elif tot_name:
+                    tot_str = f" → 目標:{tot_name}"
         elif tot_name:
             tot_str = f" → 目標:{tot_name}"
         evidence.append(f"目標{label_k}：{te['name']}{hp_str}{tot_str}")

@@ -27,6 +27,27 @@ _TARGET_KIND_MAP = {
 }
 _FLAVOR_MAP = {1: "forever", 2: "retail", 3: "classic"}
 _LOOT_QUALITY_MAP = {3: "藍裝(精良)", 4: "紫裝(史詩)", 5: "橙裝(傳說)"}
+_ROLE_MAP = {
+    0: ("unknown", ""),
+    1: ("tank", "坦克"),
+    2: ("healer", "治療"),
+    3: ("damager", "輸出"),
+}
+_CLASS_MAP = {
+    1: ("WARRIOR", "戰士"),
+    2: ("PALADIN", "聖騎士"),
+    3: ("HUNTER", "獵人"),
+    4: ("ROGUE", "盜賊"),
+    5: ("PRIEST", "牧師"),
+    6: ("DEATHKNIGHT", "死亡騎士"),
+    7: ("SHAMAN", "薩滿"),
+    8: ("MAGE", "法師"),
+    9: ("WARLOCK", "術士"),
+    10: ("MONK", "武僧"),
+    11: ("DRUID", "德魯伊"),
+    12: ("DEMONHUNTER", "惡魔獵人"),
+    13: ("EVOKER", "喚能師"),
+}
 
 
 def _sample_cell_rgb(
@@ -65,13 +86,14 @@ def _read_native_status_bar_pct(
     bar_index: int,
     cell_w: float,
     cell_h: float,
+    bar_start_rows: int = 5,
 ) -> int:
-    """Decode exact 0..100% from a Retail 12.0 Secret-Value compliant pure-black-backdrop StatusBar."""
+    """Decode exact 0..100% from a Retail 12.0 / Forever 16001 Secret-Value compliant pure-black-backdrop StatusBar."""
     h, w = raw_bgr.shape[:2]
     px_scale_x = cell_w / 4.0
     px_scale_y = cell_h / 4.0
     bar_w = max(20, int(round(100.0 * px_scale_x)))
-    bar_y_center = int(round(oy + (8.0 + bar_index * 2.0 + 1.0) * px_scale_y))
+    bar_y_center = int(round(oy + (bar_start_rows * 4.0 + bar_index * 2.0 + 1.0) * px_scale_y))
     x0 = max(0, int(round(ox)))
     x1 = min(w, x0 + bar_w)
     if bar_y_center < 0 or bar_y_center >= h or x1 <= x0 + 4:
@@ -88,6 +110,42 @@ def _read_native_status_bar_pct(
         return 0
     pct = int(round(100.0 * (int(filled_xs[-1]) + 1) / float(x1 - x0)))
     return max(0, min(100, pct))
+
+
+def _read_binary_bytes_row(
+    raw_bgr: np.ndarray,
+    ox: float,
+    oy: float,
+    start_col: int,
+    start_row: int,
+    row_stride_cols: int,
+    byte_count: int,
+    cell_w: float,
+    cell_h: float,
+    threshold: int = 127,
+) -> list[int] | None:
+    """Read pure 0/255 binary RGB cells (3 bits per cell, LSB first) across one or more rows."""
+    total_bits = byte_count * 8
+    num_cells = (total_bits + 2) // 3
+    bits: list[int] = []
+    for ci in range(num_cells):
+        col = start_col + (ci % row_stride_cols) if row_stride_cols > 0 else (start_col + ci)
+        row = start_row + (ci // row_stride_cols) if row_stride_cols > 0 else start_row
+        rgb = _sample_cell_rgb(raw_bgr, ox, oy, col, row, cell_w, cell_h)
+        if rgb is None:
+            return None
+        bits.append(1 if rgb[0] > threshold else 0)
+        bits.append(1 if rgb[1] > threshold else 0)
+        bits.append(1 if rgb[2] > threshold else 0)
+    out: list[int] = []
+    for b_idx in range(byte_count):
+        base = b_idx * 8
+        val = 0
+        for bp in range(8):
+            if bits[base + bp]:
+                val |= (1 << bp)
+        out.append(val)
+    return out
 
 
 def _find_bridge_header(raw_bgr: np.ndarray) -> tuple[dict[str, Any] | None, dict[str, Any]]:
@@ -137,41 +195,16 @@ def _find_bridge_header(raw_bgr: np.ndarray) -> tuple[dict[str, Any] | None, dic
         for run in runs:
             if run.size < 2 or run.size > 20:
                 continue
-            rx0 = int(run[0])
-            rx1 = int(run[-1]) + 1
-            rmid_x = (rx0 + rx1 - 1) // 2
-            col_mag = mag_mask[:, rmid_x]
-            y0 = int(y_i)
-            while y0 > 0 and col_mag[y0 - 1]:
-                y0 -= 1
-            y1 = int(y_i) + 1
-            while y1 < scan_h and col_mag[y1]:
-                y1 += 1
-            mag_h = y1 - y0
-            if mag_h < 2 or mag_h > 20:
-                continue
-            key = (rx0, y0)
-            if key in checked_starts:
-                continue
-            checked_starts.add(key)
-
-            # Re-measure horizontal Magenta & Cyan runs at vertical midpoint (immune to top/bottom AA!)
-            ymid = y0 + mag_h // 2
-            mid_mag = mag_mask[ymid, max(0, rx0 - 2) : min(scan_w, rx1 + 2)]
-            mid_mag_xs = np.where(mid_mag)[0] + max(0, rx0 - 2)
-            if mid_mag_xs.size < 2:
-                continue
-            m_x0 = int(mid_mag_xs[0])
-            m_x1 = int(mid_mag_xs[-1]) + 1
+            m_x0 = int(run[0])
+            m_x1 = int(run[-1]) + 1
             mag_w = m_x1 - m_x0
-            if mag_w < 2 or mag_w > 20:
-                continue
 
+            # Check Cyan immediately right of Magenta ON THIS EXACT ROW y_i (immune to Row 1 binary cells below!)
             c_search_start = m_x1
             c_search_end = min(w, m_x1 + 26)
             if c_search_end <= c_search_start + 1:
                 continue
-            row_tail = raw_bgr[ymid, c_search_start:c_search_end].astype(np.int16)
+            row_tail = raw_bgr[int(y_i), c_search_start:c_search_end].astype(np.int16)
             c_mask = (
                 (row_tail[:, 1] >= 160)
                 & (row_tail[:, 0] >= 140)
@@ -189,15 +222,56 @@ def _find_bridge_header(raw_bgr: np.ndarray) -> tuple[dict[str, Any] | None, dic
             c_x0 = c_search_start + int(c_run[0])
             c_x1 = c_search_start + int(c_run[-1]) + 1
 
-            # Outer-span stride (c_x1 - m_x0)/2 is exact for sharp AND interior-blended boundaries;
-            # keep alternative strides (square cell_h, center-to-center) as fallback candidates.
+            # Find top-most & bottom-most row of this (Magenta + Cyan) pair
+            m_mid_x = (m_x0 + m_x1 - 1) // 2
+            c_mid_x = (c_x0 + c_x1 - 1) // 2
+            y0 = int(y_i)
+            while y0 > 0 and mag_mask[y0 - 1, m_mid_x] and (c_mid_x < scan_w and cyan_mask_2d[y0 - 1, c_mid_x]):
+                y0 -= 1
+            y1 = int(y_i) + 1
+            while y1 < scan_h and mag_mask[y1, m_mid_x] and (c_mid_x < scan_w and cyan_mask_2d[y1, c_mid_x]):
+                y1 += 1
+            pair_h = y1 - y0
+            if pair_h < 2:
+                continue
+            key = (m_x0, y0)
+            if key in checked_starts:
+                continue
+            checked_starts.add(key)
+
+            # Re-measure Magenta & Cyan at vertical midpoint of Row 0 (clamped by mag_w in case Row 1 also matched!)
+            eff_h = min(pair_h, max(2, int(round(0.5 * float(c_x1 - m_x0))) + 1))
+            ymid = min(scan_h - 1, y0 + eff_h // 2)
+            mid_mag = mag_mask[ymid, max(0, m_x0 - 2) : min(scan_w, m_x1 + 2)]
+            mid_mag_xs = np.where(mid_mag)[0] + max(0, m_x0 - 2)
+            if mid_mag_xs.size >= 2:
+                m_x0 = int(mid_mag_xs[0])
+                m_x1 = int(mid_mag_xs[-1]) + 1
+                c_search_start = m_x1
+                c_search_end = min(w, m_x1 + 26)
+                row_tail2 = raw_bgr[ymid, c_search_start:c_search_end].astype(np.int16)
+                c_mask2 = (
+                    (row_tail2[:, 1] >= 160)
+                    & (row_tail2[:, 0] >= 140)
+                    & (row_tail2[:, 2] <= 80)
+                    & ((row_tail2[:, 1] - row_tail2[:, 2]) >= 100)
+                    & ((row_tail2[:, 0] - row_tail2[:, 2]) >= 90)
+                )
+                c_rel2 = np.where(c_mask2)[0]
+                if c_rel2.size >= 2 and int(c_rel2[0]) <= 3:
+                    c_run2 = np.split(c_rel2, np.where(np.diff(c_rel2) > 1)[0] + 1)[0]
+                    if c_run2.size >= 2:
+                        c_x0 = c_search_start + int(c_run2[0])
+                        c_x1 = c_search_start + int(c_run2[-1]) + 1
+
             outer_cell_w = 0.5 * float(c_x1 - m_x0)
             mag_center_x = 0.5 * (float(m_x0) + float(m_x1 - 1))
             cyan_center_x = 0.5 * (float(c_x0) + float(c_x1 - 1))
             center_cell_w = cyan_center_x - mag_center_x
             if outer_cell_w < 2.0 or outer_cell_w > 20.0:
                 continue
-            cell_h = float(mag_h)
+            # Square cells: prefer outer_cell_w as cell_h if pair_h got extended by matching Row 1 bits
+            cell_h = float(pair_h) if abs(float(pair_h) - outer_cell_w) <= 1.5 else outer_cell_w
             best_geom = {
                 "ox": float(m_x0),
                 "oy": float(y0),
@@ -205,10 +279,11 @@ def _find_bridge_header(raw_bgr: np.ndarray) -> tuple[dict[str, Any] | None, dic
                 "cell_h": cell_h,
                 "alt_geoms": [
                     (float(m_x0), float(y0), outer_cell_w, cell_h),
-                    (float(m_x0), float(y0), cell_h, cell_h),
+                    (float(m_x0), float(y0), outer_cell_w, outer_cell_w),
+                    (float(m_x0), float(y0), float(pair_h), float(pair_h)) if pair_h <= 20 else (float(m_x0), float(y0), outer_cell_w, outer_cell_w),
                     (mag_center_x - 0.5 * center_cell_w, float(y0), center_cell_w, cell_h),
                 ],
-                "mag_box": [m_x0, y0, m_x1, y1],
+                "mag_box": [m_x0, y0, m_x1, y0 + int(round(cell_h))],
                 "cyan_x": [c_x0, c_x1],
             }
             break
@@ -236,15 +311,43 @@ def decode_wow_bridge_with_diag(raw_bgr: np.ndarray | None) -> tuple[dict[str, A
     if geom is None:
         return None, diag
 
-    # 2. Try primary + fallback geometry candidates and validate Row 0 XOR Checksum
+    # 2. Try primary + fallback geometry candidates: Protocol v2 (pure 0/255 binary, Gamma/HDR immune) first, then v1
     candidates = geom.get("alt_geoms") or [(float(geom["ox"]), float(geom["oy"]), float(geom["cell_w"]), float(geom["cell_h"]))]
     matched_geom: tuple[float, float, float, float] | None = None
-    cells_0: list[tuple[int, int, int]] = []
+    protocol_version = 0
+    header_bytes_18: list[int] = []
     first_fail_diag: dict[str, Any] = {}
 
     for cand_ox, cand_oy, cand_cw, cand_ch in candidates:
         if cand_cw < 2.0 or cand_cw > 20.0:
             continue
+
+        # 2A. Try Protocol v2 (pure 0/255 binary across Row 0 cells 2..49 = 18 bytes)
+        v2_bytes = _read_binary_bytes_row(
+            raw_bgr, cand_ox, cand_oy, start_col=2, start_row=0, row_stride_cols=0, byte_count=18, cell_w=cand_cw, cell_h=cand_ch
+        )
+        if v2_bytes is not None and len(v2_bytes) == 18:
+            if v2_bytes[0] == 2:
+                crc_calc = 0
+                for val in v2_bytes[:17]:
+                    crc_calc ^= val
+                if crc_calc == v2_bytes[17]:
+                    matched_geom = (cand_ox, cand_oy, cand_cw, cand_ch)
+                    protocol_version = 2
+                    header_bytes_18 = v2_bytes
+                    diag["protocol_version"] = 2
+                    diag["header_bytes"] = v2_bytes
+                    diag["ox"], diag["oy"], diag["cell_w"], diag["cell_h"] = cand_ox, cand_oy, cand_cw, cand_ch
+                    break
+                elif not first_fail_diag:
+                    first_fail_diag = {
+                        "stage_failed": "v2_crc_mismatch",
+                        "crc_calc": crc_calc,
+                        "crc_read": v2_bytes[17],
+                        "v2_bytes": v2_bytes,
+                    }
+
+        # 2B. Fallback to Protocol v1 (raw 8-bit cells 2..7)
         cells_all: list[tuple[int, int, int]] = []
         oob = False
         for ci in range(0, 8):
@@ -257,50 +360,55 @@ def decode_wow_bridge_with_diag(raw_bgr: np.ndarray | None) -> tuple[dict[str, A
             if not first_fail_diag:
                 first_fail_diag = {"stage_failed": "cell_oob"}
             continue
-        c_slice = cells_all[2:]
-        (c2r, c2g, c2b) = c_slice[0]
-        (c3r, c3g, c3b) = c_slice[1]
-        (c4r, c4g, c4b) = c_slice[2]
-        (c5r, c5g, c5b) = c_slice[3]
-        (c6r, c6g, c6b) = c_slice[4]
-        (c7r, c7g, c7b) = c_slice[5]
-        if c2r != 1:
-            if not first_fail_diag:
-                first_fail_diag = {"stage_failed": "bad_protocol_version", "c2r": c2r, "cells_0_rgb": [list(c) for c in cells_all]}
-            continue
-        hb = [c2r, c2g, c2b, c3r, c3g, c3b, c4r, c4g, c4b, c5r, c5g, c5b, c6r, c6g, c6b, c7r, c7g]
-        crc_calc = 0
-        for val in hb:
-            crc_calc ^= val
-        if crc_calc != c7b:
-            if not first_fail_diag:
-                first_fail_diag = {
-                    "stage_failed": "crc_mismatch",
-                    "crc_calc": crc_calc,
-                    "crc_read": c7b,
-                    "cells_0_rgb": [list(c) for c in cells_all],
-                }
-            continue
-        matched_geom = (cand_ox, cand_oy, cand_cw, cand_ch)
-        cells_0 = c_slice
-        diag["cells_0_rgb"] = [list(c) for c in cells_all]
-        diag["ox"], diag["oy"], diag["cell_w"], diag["cell_h"] = cand_ox, cand_oy, cand_cw, cand_ch
-        break
+        v1_flat = [ch for cell in cells_all[2:] for ch in cell]
+        if v1_flat[0] == 1:
+            crc_calc = 0
+            for val in v1_flat[:17]:
+                crc_calc ^= val
+            if crc_calc == v1_flat[17]:
+                matched_geom = (cand_ox, cand_oy, cand_cw, cand_ch)
+                protocol_version = 1
+                header_bytes_18 = v1_flat
+                diag["protocol_version"] = 1
+                diag["cells_0_rgb"] = [list(c) for c in cells_all]
+                diag["ox"], diag["oy"], diag["cell_w"], diag["cell_h"] = cand_ox, cand_oy, cand_cw, cand_ch
+                break
+        if not first_fail_diag:
+            first_fail_diag = {
+                "stage_failed": "bad_protocol_version",
+                "v2_ver": v2_bytes[0] if v2_bytes else -1,
+                "v1_ver": v1_flat[0],
+                "cells_0_rgb": [list(c) for c in cells_all],
+            }
 
     if matched_geom is None:
         diag.update(first_fail_diag)
         return None, diag
 
     ox, oy, cell_w, cell_h = matched_geom
-    (c2r, c2g, c2b) = cells_0[0]
-    (c3r, c3g, c3b) = cells_0[1]
-    (c4r, c4g, c4b) = cells_0[2]
-    (c5r, c5g, c5b) = cells_0[3]
-    (c6r, c6g, c6b) = cells_0[4]
-    (c7r, c7g, c7b) = cells_0[5]
+    bar_start_rows = 5 if protocol_version == 2 else 2
+    (
+        _ver,
+        flags1,
+        flags2,
+        c3r,
+        c3g,
+        c3b,
+        c4r,
+        c4g,
+        c4b,
+        c5r,
+        c5g,
+        c5b,
+        c6r,
+        c6g,
+        c6b,
+        c7r,
+        c7g,
+        _crc0,
+    ) = header_bytes_18
 
     # 3. Unpack Row 0 flags & numeric telemetry
-    flags1 = c2g
     in_combat = bool(flags1 & 1)
     is_dead = bool(flags1 & 2)
     is_mounted = bool(flags1 & 4)
@@ -310,7 +418,6 @@ def decode_wow_bridge_with_diag(raw_bgr: np.ndarray | None) -> tuple[dict[str, A
     target_exists = bool(flags1 & 64)
     target_is_ot = bool(flags1 & 128)
 
-    flags2 = c2b
     group_mode_code = flags2 & 0x03
     res_type_code = (flags2 >> 2) & 0x07
     tgt_kind_code = (flags2 >> 5) & 0x07
@@ -329,18 +436,18 @@ def decode_wow_bridge_with_diag(raw_bgr: np.ndarray | None) -> tuple[dict[str, A
     res_type, res_label_zh = _RESOURCE_TYPE_MAP.get(res_type_code, ("resource", "資源"))
     target_kind = _TARGET_KIND_MAP.get(tgt_kind_code, "none") if target_exists else "none"
 
-    # Secret-value aware percentages: if 255, seamlessly read Row 2 native Blizzard StatusBars!
+    # Secret-value aware percentages: if 255, seamlessly read native Blizzard StatusBars!
     used_statusbar_fallback = False
     player_hp_pct = c3g
     if player_hp_pct == 255:
-        player_hp_pct = _read_native_status_bar_pct(raw_bgr, ox, oy, 0, cell_w, cell_h)
+        player_hp_pct = _read_native_status_bar_pct(raw_bgr, ox, oy, 0, cell_w, cell_h, bar_start_rows=bar_start_rows)
         used_statusbar_fallback = True
     elif player_hp_pct > 100:
         player_hp_pct = -1
 
     player_res_pct = c3b
     if player_res_pct == 255:
-        player_res_pct = _read_native_status_bar_pct(raw_bgr, ox, oy, 1, cell_w, cell_h)
+        player_res_pct = _read_native_status_bar_pct(raw_bgr, ox, oy, 1, cell_w, cell_h, bar_start_rows=bar_start_rows)
         used_statusbar_fallback = True
     elif player_res_pct > 100:
         player_res_pct = -1
@@ -349,7 +456,7 @@ def decode_wow_bridge_with_diag(raw_bgr: np.ndarray | None) -> tuple[dict[str, A
     if not pet_exists or pet_hp_pct == 254:
         pet_hp_pct = -1
     elif pet_hp_pct == 255:
-        pet_hp_pct = _read_native_status_bar_pct(raw_bgr, ox, oy, 3, cell_w, cell_h)
+        pet_hp_pct = _read_native_status_bar_pct(raw_bgr, ox, oy, 3, cell_w, cell_h, bar_start_rows=bar_start_rows)
         used_statusbar_fallback = True
     elif pet_hp_pct > 100:
         pet_hp_pct = -1
@@ -358,7 +465,7 @@ def decode_wow_bridge_with_diag(raw_bgr: np.ndarray | None) -> tuple[dict[str, A
     if not target_exists or target_hp_pct == 254:
         target_hp_pct = -1
     elif target_hp_pct == 255:
-        target_hp_pct = _read_native_status_bar_pct(raw_bgr, ox, oy, 2, cell_w, cell_h)
+        target_hp_pct = _read_native_status_bar_pct(raw_bgr, ox, oy, 2, cell_w, cell_h, bar_start_rows=bar_start_rows)
         used_statusbar_fallback = True
     elif target_hp_pct > 100:
         target_hp_pct = -1
@@ -366,42 +473,44 @@ def decode_wow_bridge_with_diag(raw_bgr: np.ndarray | None) -> tuple[dict[str, A
     party_dead_count = -1 if c4b == 255 else min(40, c4b)
     party_low_hp_count = -1 if c5r == 255 else min(40, c5r)
     player_level = c5g
-    loot_quality = c5b if c5b in _LOOT_QUALITY_MAP else 0
+    raw_loot_code = c5b & 0x07
+    tank_lost_aggro = bool(c5b & 0x08)
+    loot_quality = raw_loot_code if raw_loot_code in _LOOT_QUALITY_MAP else 0
 
     res_value_int = -1
     if c6r < 255 and not (c6r == 255 and c6g == 255):
         res_value_int = c6r * 256 + c6g
 
-    utf8_len = min(144, c6b)
-    wow_flavor = _FLAVOR_MAP.get(c7r, "forever")
+    max_utf8 = 72 if protocol_version == 2 else 144
+    utf8_len = min(max_utf8, c6b)
+    flavor_code = c7r & 0x03
+    role_code = (c7r >> 2) & 0x03
+    class_code = (c7r >> 4) & 0x0F
+    wow_flavor = _FLAVOR_MAP.get(flavor_code, "forever")
+    player_role, player_role_zh = _ROLE_MAP.get(role_code, ("unknown", ""))
+    player_class_key, player_class_zh = _CLASS_MAP.get(class_code, ("", ""))
     heartbeat = c7g
 
-    # 4. Decode Row 1 UTF-8 payload (zone\tplayer\ttarget\ttot) with XOR + SUM checksum
+    # 4. Decode UTF-8 payload (zone\tplayer\ttarget\ttot\tspec) with XOR + SUM checksum
     zone_name = ""
     player_name = ""
     target_name = ""
     tot_name = ""
+    spec_name = ""
     utf8_ok = False
     if utf8_len > 0:
-        chk_cell = _sample_cell_rgb(raw_bgr, ox, oy, 48, 1, cell_w, cell_h)
-        if chk_cell is not None and chk_cell[2] == utf8_len:
-            raw_bytes = bytearray()
-            num_cells = (utf8_len + 2) // 3
-            valid_read = True
-            for ci in range(num_cells):
-                rgb = _sample_cell_rgb(raw_bgr, ox, oy, ci, 1, cell_w, cell_h)
-                if rgb is None:
-                    valid_read = False
-                    break
-                raw_bytes.extend(rgb)
-            if valid_read and len(raw_bytes) >= utf8_len:
-                payload_bytes = bytes(raw_bytes[:utf8_len])
+        if protocol_version == 2:
+            utf8_all = _read_binary_bytes_row(
+                raw_bgr, ox, oy, start_col=0, start_row=1, row_stride_cols=50, byte_count=75, cell_w=cell_w, cell_h=cell_h
+            )
+            if utf8_all is not None and len(utf8_all) == 75 and utf8_all[74] == utf8_len:
+                payload_bytes = bytes(utf8_all[:utf8_len])
                 u_xor = 0
                 u_sum = 0
                 for bv in payload_bytes:
                     u_xor ^= bv
                     u_sum = (u_sum + bv) & 0xFF
-                if u_xor == chk_cell[0] and u_sum == chk_cell[1]:
+                if u_xor == utf8_all[72] and u_sum == utf8_all[73]:
                     try:
                         decoded = payload_bytes.decode("utf-8", errors="ignore")
                         parts = decoded.split("\t")
@@ -409,9 +518,41 @@ def decode_wow_bridge_with_diag(raw_bgr: np.ndarray | None) -> tuple[dict[str, A
                         player_name = (parts[1] if len(parts) > 1 else "").strip()[:40]
                         target_name = (parts[2] if len(parts) > 2 else "").strip()[:50]
                         tot_name = (parts[3] if len(parts) > 3 else "").strip()[:40]
+                        spec_name = (parts[4] if len(parts) > 4 else "").strip()[:30]
                         utf8_ok = True
                     except Exception:
                         pass
+        else:
+            chk_cell = _sample_cell_rgb(raw_bgr, ox, oy, 48, 1, cell_w, cell_h)
+            if chk_cell is not None and chk_cell[2] == utf8_len:
+                raw_bytes = bytearray()
+                num_cells = (utf8_len + 2) // 3
+                valid_read = True
+                for ci in range(num_cells):
+                    rgb = _sample_cell_rgb(raw_bgr, ox, oy, ci, 1, cell_w, cell_h)
+                    if rgb is None:
+                        valid_read = False
+                        break
+                    raw_bytes.extend(rgb)
+                if valid_read and len(raw_bytes) >= utf8_len:
+                    payload_bytes = bytes(raw_bytes[:utf8_len])
+                    u_xor = 0
+                    u_sum = 0
+                    for bv in payload_bytes:
+                        u_xor ^= bv
+                        u_sum = (u_sum + bv) & 0xFF
+                    if u_xor == chk_cell[0] and u_sum == chk_cell[1]:
+                        try:
+                            decoded = payload_bytes.decode("utf-8", errors="ignore")
+                            parts = decoded.split("\t")
+                            zone_name = (parts[0] if len(parts) > 0 else "").strip()[:60]
+                            player_name = (parts[1] if len(parts) > 1 else "").strip()[:40]
+                            target_name = (parts[2] if len(parts) > 2 else "").strip()[:50]
+                            tot_name = (parts[3] if len(parts) > 3 else "").strip()[:40]
+                            spec_name = (parts[4] if len(parts) > 4 else "").strip()[:30]
+                            utf8_ok = True
+                        except Exception:
+                            pass
 
     # Derive clean player status
     if is_dead:
@@ -441,7 +582,7 @@ def decode_wow_bridge_with_diag(raw_bgr: np.ndarray | None) -> tuple[dict[str, A
     return {
         "ok": True,
         "source": "addon_bridge",
-        "protocol_version": 1,
+        "protocol_version": protocol_version,
         "wow_flavor": wow_flavor,
         "heartbeat": heartbeat,
         "used_statusbar_fallback": used_statusbar_fallback,
@@ -457,6 +598,11 @@ def decode_wow_bridge_with_diag(raw_bgr: np.ndarray | None) -> tuple[dict[str, A
         "player": {
             "name": player_name,
             "level": player_level,
+            "class_key": player_class_key,
+            "class_zh": player_class_zh,
+            "spec_name": spec_name,
+            "role": player_role,
+            "role_zh": player_role_zh,
             "hp_pct": player_hp_pct,
             "resource_pct": player_res_pct,
             "resource_type": res_type,
@@ -480,6 +626,7 @@ def decode_wow_bridge_with_diag(raw_bgr: np.ndarray | None) -> tuple[dict[str, A
             "hp_pct": target_hp_pct,
             "target_of_target": tot_name,
             "targeting_player": target_is_ot,
+            "tank_lost_aggro": tank_lost_aggro,
         },
     }, diag
 
@@ -568,8 +715,14 @@ def bridge_to_prompt_block(bridge: dict[str, Any] | None) -> str:
     if p_low > 0:
         extra_g += f", {p_low} low_hp(<35%)"
     lines.append(f"  - Group: {g_cnt} member(s), group_mode={g_mode}{extra_g}")
+    role = str(p.get("role") or "unknown")
+    role_zh = str(p.get("role_zh") or "")
+    class_zh = str(p.get("class_zh") or "")
+    spec_name = str(p.get("spec_name") or "")
+    spec_tag = "·".join([x for x in (class_zh, spec_name) if x])
+    role_tag = f" ({spec_tag}/{role_zh})" if (spec_tag and role_zh) else (f" ({spec_tag or role_zh})" if (spec_tag or role_zh) else "")
     lines.append(
-        f"  - Player: name='{p.get('name', '')}', lv={p.get('level', 0)}, hp={p.get('hp_pct', -1)}%, "
+        f"  - Player: name='{p.get('name', '')}'{role_tag}, role={role}, lv={p.get('level', 0)}, hp={p.get('hp_pct', -1)}%, "
         f"{p.get('resource_label_zh', '資源')}={p.get('resource_pct', -1)}% ({p.get('resource_value', '')}), "
         f"in_combat={bridge.get('in_combat', False)}, status={p.get('status', 'normal')}"
     )
@@ -578,9 +731,19 @@ def bridge_to_prompt_block(bridge: dict[str, Any] | None) -> str:
     else:
         lines.append("  - Pet: present=false")
     if t.get("exists"):
+        aggro_note = ""
+        if g_cnt >= 2 and bridge.get("in_combat") and t.get("kind") in ("boss", "elite", "rare", "mob"):
+            if role == "tank":
+                if t.get("tank_lost_aggro"):
+                    aggro_note = f", AGGRO_STATUS='TANK_LOST_AGGRO (teammate {t.get('target_of_target', '')} pulled aggro — Tank needs to taunt back!)'"
+                elif t.get("targeting_player"):
+                    aggro_note = ", AGGRO_STATUS='TANK_HOLDING_AGGRO_NORMAL (Player is TANK; holding boss aggro is GOOD and NORMAL — NEVER warn about OT!)'"
+            else:
+                if t.get("targeting_player"):
+                    aggro_note = ", AGGRO_STATUS='DPS_OR_HEALER_OT_WARNING (Player is non-tank and enemy is attacking player!)'"
         lines.append(
             f"  - Target: name='{t.get('name', '')}', kind={t.get('kind', 'mob')}, hp={t.get('hp_pct', -1)}%, "
-            f"target_of_target='{t.get('target_of_target', '')}', targeting_player_OT={t.get('targeting_player', False)}"
+            f"target_of_target='{t.get('target_of_target', '')}', targeting_player={t.get('targeting_player', False)}{aggro_note}"
         )
     else:
         lines.append("  - Target: none")
@@ -592,29 +755,42 @@ def bridge_to_prompt_block(bridge: dict[str, Any] | None) -> str:
 def detect_bridge_fast_trigger(
     prev_bridge: dict[str, Any] | None,
     curr_bridge: dict[str, Any] | None,
-) -> tuple[str, str] | None:
-    """Detect high-value real-time WoW events in 0.05ms from bridge state deltas for Stage 1 fast-path."""
+) -> tuple[str, str, bool] | None:
+    """Detect high-value real-time WoW events in 0.05ms from bridge state deltas for Stage 1 fast-path.
+
+    Returns (event_type, reason, bypass_cooldown) or None.
+    """
     if not curr_bridge or not curr_bridge.get("ok"):
         return None
     cp = curr_bridge.get("player") or {}
     ct = curr_bridge.get("target") or {}
     pp = (prev_bridge or {}).get("player") or {}
     pt = (prev_bridge or {}).get("target") or {}
+    g_cnt = int(curr_bridge.get("group_count", 0))
+    role = str(cp.get("role") or "unknown")
 
-    # 1. Player died / ghost
+    # 1. Player died / ghost -> HIGHEST PRIORITY: BYPASSES COOLDOWN IMMEDIATELY!
     if cp.get("is_dead") and not pp.get("is_dead"):
-        return ("dead_ghost", "角色陣亡／靈魂狀態")
+        return ("player_death", "主人剛剛角色陣亡／靈魂狀態！", True)
 
-    # 2. Sudden OT aggro on hostile boss/elite/mob
-    if ct.get("targeting_player") and not pt.get("targeting_player") and int(curr_bridge.get("group_count", 0)) >= 2:
+    # 2. Role-aware Aggro / OT detection (ONLY in group >= 2 during combat; NEVER false-alarm when solo!)
+    if g_cnt >= 2 and curr_bridge.get("in_combat") and ct.get("exists") and ct.get("kind") in ("boss", "elite", "rare", "mob"):
         tname = ct.get("name") or "目標"
-        return ("low_hp", f"OT 警告：{tname} 轉頭攻擊主人")
+        if role == "tank":
+            # Tank inverted logic: losing aggro to a non-tank teammate IS the emergency!
+            if ct.get("tank_lost_aggro") and not pt.get("tank_lost_aggro"):
+                tot_n = ct.get("target_of_target") or "隊友"
+                return ("tank_lost_aggro", f"甩仇恨／隊友 OT：{tname} 轉頭打 {tot_n}，坦克快拉返住！", False)
+        else:
+            # DPS / Healer logic: enemy targeting player IS OT!
+            if ct.get("targeting_player") and not pt.get("targeting_player"):
+                return ("ot_aggro", f"OT 警告：{tname} 轉頭攻擊主人！", False)
 
     # 3. Player dropped into low HP danger (<= 30%)
     cur_hp = int(cp.get("hp_pct", -1))
     prev_hp = int(pp.get("hp_pct", 100)) if prev_bridge else 100
     if 0 < cur_hp <= 30 and prev_hp > 35:
-        return ("low_hp", f"殘血警告（血量 {cur_hp}%）")
+        return ("low_hp", f"殘血警告（血量 {cur_hp}%）", False)
 
     # 4. Engaged a new Boss or Rare mob
     if (
@@ -624,24 +800,24 @@ def detect_bridge_fast_trigger(
         and (ct.get("name") != pt.get("name") or not (prev_bridge or {}).get("in_combat"))
     ):
         tname = ct.get("name") or ("Boss" if ct.get("kind") == "boss" else "稀有怪")
-        return ("boss_engage", f"開戰 {tname}")
+        return ("boss_engage", f"開戰 {tname}", False)
 
-    # 5. Rare / Epic / Legendary loot drop
+    # 5. Epic / Legendary loot drop
     cur_loot = int(curr_bridge.get("loot_quality", 0))
     prev_loot = int((prev_bridge or {}).get("loot_quality", 0))
     if cur_loot >= 4 and cur_loot != prev_loot:
-        return ("loot_roll", f"獲得{curr_bridge.get('loot_label_zh', '高品裝備')}")
+        return ("loot_roll", f"獲得{curr_bridge.get('loot_label_zh', '高品裝備')}", False)
 
     # 6. Teammate died in party/raid
     cur_dead = int(curr_bridge.get("party_dead_count", -1))
     prev_dead = int((prev_bridge or {}).get("party_dead_count", -1))
     if cur_dead > 0 and prev_dead >= 0 and cur_dead > prev_dead:
-        return ("dead_ghost", f"隊友陣亡（累計 {cur_dead} 人倒地）")
+        return ("party_death", f"隊友陣亡（累計 {cur_dead} 人倒地）", False)
 
     # 7. Zone transition
     cur_zone = str(curr_bridge.get("zone_name") or "").strip()
     prev_zone = str((prev_bridge or {}).get("zone_name") or "").strip()
     if cur_zone and prev_zone and cur_zone != prev_zone:
-        return ("zone_change", f"切換區域：{cur_zone}")
+        return ("zone_change", f"切換區域：{cur_zone}", False)
 
     return None

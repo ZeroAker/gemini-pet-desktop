@@ -1,17 +1,19 @@
--- GeminiPetBridge v1.0.0
+-- GeminiPetBridge v2.0.0
 -- 100% read-only WoW UI telemetry bridge for Gemini Pet Desktop.
--- Compatible with BOTH WoW Classic Era / Forever (1.15.x) AND WoW Retail (12.0+ Midnight Secret Values).
--- Draws an ultra-compact (~196x16 physical px) pixel strip at the top-left corner (TOOLTIP strata)
--- containing binary telemetry + UTF-8 names/zone + native StatusBars for Retail 12.0 secret values.
+-- Compatible with BOTH WoW Classic Era / Forever (1.15.x / 16001) AND WoW Retail (12.0+ Midnight Secret Values).
+-- Protocol v2 uses PURE BINARY (0 or 255 per R/G/B channel) cells so it is 100% IMMUNE to
+-- WoW Gamma, Brightness, Contrast, Windows Night Light, HDR, ICC color profiles, and GPU drivers!
+-- Footprint: 200x28 physical pixels at top-left corner (TOOLTIP strata).
 
 local ADDON_NAME = "GeminiPetBridge"
 
-local CELL_PX = 4           -- Each logical RGB data cell is 4x4 physical pixels (DPI & scale immune)
-local ROW0_CELLS = 8        -- Cells 0..7: Magic + Flags + Numeric Telemetry + XOR Checksum
-local ROW1_MAX_BYTES = 144  -- 48 RGB cells (192px) for UTF-8: zone\tplayer\ttarget\ttot
-local ROW1_CELLS = 49       -- 48 payload cells + 1 checksum cell
-local BAR_W_PX = 100        -- Native StatusBar width (1px == 1% on pure black backdrop)
-local BAR_H_PX = 2          -- Native StatusBar height
+local CELL_PX = 4            -- Each logical RGB data cell is 4x4 physical pixels
+local ROW_CELLS = 50         -- 50 cells per row = 200 physical px wide
+local ROW0_DATA_CELLS = 48   -- Cells 2..49 = 144 bits = 18 header bytes (pure 0/255 binary)
+local UTF8_ROWS = 4          -- Rows 1..4: 4 * 50 = 200 cells = 600 bits = 75 bytes (72 payload + 3 checksum)
+local UTF8_MAX_BYTES = 72    -- Max UTF-8 bytes for zone\tplayer\ttarget\ttot
+local BAR_W_PX = 100         -- Native StatusBar width (1px == 1% on pure black backdrop)
+local BAR_H_PX = 2           -- Native StatusBar height
 local UPDATE_INTERVAL = 0.25 -- 4 Hz lightweight refresh
 
 -- Safe check for Retail 12.0+ Secret Values API (does not exist on Classic Era 1.15)
@@ -83,6 +85,36 @@ local function setCellRGB(tex, r, g, b)
     )
 end
 
+local function setCellBitRGB(tex, b0, b1, b2)
+    tex:SetColorTexture(
+        b0 and 1.0 or 0.0,
+        b1 and 1.0 or 0.0,
+        b2 and 1.0 or 0.0,
+        1.0
+    )
+end
+
+-- Pack an array of bytes (1-indexed, values 0..255) into pure 0/255 binary RGB cells (3 bits per cell, LSB first)
+local function writeBinaryBytes(cells, startCellIdx, bytesArr, byteCount)
+    local totalBits = byteCount * 8
+    local numCells = math.floor((totalBits + 2) / 3)
+    for ci = 0, numCells - 1 do
+        local bitBase = ci * 3
+        local bits = { false, false, false }
+        for ch = 0, 2 do
+            local bi = bitBase + ch
+            if bi < totalBits then
+                local byteIdx = math.floor(bi / 8) + 1
+                local bitPos = bi % 8
+                local val = bytesArr[byteIdx] or 0
+                local shifted = math.floor(val / (2 ^ bitPos))
+                bits[ch + 1] = (shifted % 2) == 1
+            end
+        end
+        setCellBitRGB(cells[startCellIdx + ci], bits[1], bits[2], bits[3])
+    end
+end
+
 -- Create top-left root container (TOOLTIP strata so World Map never hides it)
 local root = CreateFrame("Frame", "GeminiPetBridgeFrame", UIParent)
 root:SetFrameStrata("TOOLTIP")
@@ -95,20 +127,22 @@ bg:SetAllPoints(root)
 bg:SetColorTexture(0, 0, 0, 1)
 
 local row0 = {}
-for i = 0, ROW0_CELLS - 1 do
+for i = 0, ROW_CELLS - 1 do
     local t = root:CreateTexture(nil, "OVERLAY")
     row0[i] = t
 end
 
-local row1 = {}
-for i = 0, ROW1_CELLS - 1 do
+local utf8Cells = {}
+for i = 0, (UTF8_ROWS * ROW_CELLS) - 1 do
     local t = root:CreateTexture(nil, "OVERLAY")
-    row1[i] = t
+    utf8Cells[i] = t
 end
 
--- 4 Native Blizzard StatusBars (100% Retail 12.0 Secret-Value compliant — zero Lua math on secrets!)
+-- 4 Native Blizzard StatusBars (100% Retail 12.0 & Forever 16001 Secret-Value compliant!)
 local function createNativeBar(r, g, b)
     local bar = CreateFrame("StatusBar", nil, root)
+    bar:SetFrameStrata("TOOLTIP")
+    bar:SetFrameLevel(9999)
     bar:SetStatusBarTexture("Interface\\Buttons\\WHITE8X8")
     bar:SetStatusBarColor(r, g, b, 1)
     bar:SetMinMaxValues(0, 100)
@@ -119,42 +153,155 @@ local function createNativeBar(r, g, b)
     return bar
 end
 
-local barPlayerHP  = createNativeBar(0.0, 1.0, 0.0)   -- Green
-local barPlayerRes = createNativeBar(0.0, 0.55, 1.0)  -- Blue
-local barTargetHP  = createNativeBar(1.0, 0.15, 0.15) -- Red
-local barPetHP     = createNativeBar(1.0, 0.86, 0.0)  -- Yellow
+local barPlayerHP  = createNativeBar(0.0, 1.0, 0.0) -- Pure Green
+local barPlayerRes = createNativeBar(0.0, 0.0, 1.0) -- Pure Blue
+local barTargetHP  = createNativeBar(1.0, 0.0, 0.0) -- Pure Red
+local barPetHP     = createNativeBar(1.0, 1.0, 0.0) -- Pure Yellow
 
 local function layoutBridge()
     local px = getPhysicalPixelUnit()
     local cell = CELL_PX * px
-    local totalW = math.max(ROW1_CELLS * CELL_PX, BAR_W_PX) * px
-    local totalH = (CELL_PX * 2 + BAR_H_PX * 4) * px
+    local totalW = math.max(ROW_CELLS * CELL_PX, BAR_W_PX) * px
+    local totalH = (CELL_PX * (1 + UTF8_ROWS) + BAR_H_PX * 4) * px
 
     root:ClearAllPoints()
     root:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 0, 0)
     root:SetSize(totalW, totalH)
 
-    for i = 0, ROW0_CELLS - 1 do
+    for i = 0, ROW_CELLS - 1 do
         local t = row0[i]
         t:ClearAllPoints()
         t:SetPoint("TOPLEFT", root, "TOPLEFT", i * cell, 0)
         t:SetSize(cell, cell)
     end
 
-    for i = 0, ROW1_CELLS - 1 do
-        local t = row1[i]
+    for idx = 0, (UTF8_ROWS * ROW_CELLS) - 1 do
+        local r = math.floor(idx / ROW_CELLS) + 1
+        local c = idx % ROW_CELLS
+        local t = utf8Cells[idx]
         t:ClearAllPoints()
-        t:SetPoint("TOPLEFT", root, "TOPLEFT", i * cell, -cell)
+        t:SetPoint("TOPLEFT", root, "TOPLEFT", c * cell, -r * cell)
         t:SetSize(cell, cell)
     end
 
     local bars = { barPlayerHP, barPlayerRes, barTargetHP, barPetHP }
-    local barYStart = CELL_PX * 2 * px
+    local barYStart = CELL_PX * (1 + UTF8_ROWS) * px
     for idx, bar in ipairs(bars) do
         bar:ClearAllPoints()
         bar:SetPoint("TOPLEFT", root, "TOPLEFT", 0, -(barYStart + (idx - 1) * BAR_H_PX * px))
         bar:SetSize(BAR_W_PX * px, BAR_H_PX * px)
     end
+end
+
+-- Map WoW classFile to compact 1..13 code
+local CLASS_CODE_MAP = {
+    WARRIOR = 1,
+    PALADIN = 2,
+    HUNTER = 3,
+    ROGUE = 4,
+    PRIEST = 5,
+    DEATHKNIGHT = 6,
+    SHAMAN = 7,
+    MAGE = 8,
+    WARLOCK = 9,
+    MONK = 10,
+    DRUID = 11,
+    DEMONHUNTER = 12,
+    EVOKER = 13,
+}
+
+-- Optional manual role override via /gpb role tank|heal|dps|auto (useful for Classic hybrid specs)
+local manualRoleOverride = 0 -- 0=auto, 1=TANK, 2=HEALER, 3=DAMAGER
+
+local function roleStrToCode(r)
+    if r == "TANK" then return 1 end
+    if r == "HEALER" then return 2 end
+    if r == "DAMAGER" then return 3 end
+    return 0
+end
+
+local function getPlayerClassRoleSpec()
+    local _, classFile = UnitClass("player")
+    local classCode = CLASS_CODE_MAP[safeStr(classFile)] or 0
+    local roleCode = 0
+    local specName = ""
+
+    -- 1. Retail / MoP+ modern Specialization API (100% non-secret even in Retail 12.0!)
+    if type(GetSpecialization) == "function" and type(GetSpecializationInfo) == "function" then
+        local okIdx, specIdx = pcall(GetSpecialization)
+        if okIdx and type(specIdx) == "number" and specIdx >= 1 then
+            local okInfo, _, sName, _, _, sRole = pcall(GetSpecializationInfo, specIdx)
+            if okInfo then
+                specName = safeStr(sName)
+                roleCode = roleStrToCode(safeStr(sRole))
+            end
+        end
+    end
+
+    -- 2. Group assigned role fallback (works in both Retail & Classic LFG/Raid)
+    if roleCode == 0 and type(UnitGroupRolesAssigned) == "function" then
+        local okRole, gRole = pcall(UnitGroupRolesAssigned, "player")
+        if okRole then
+            roleCode = roleStrToCode(safeStr(gRole))
+        end
+    end
+
+    -- 3. Classic Era / Forever / TBC fallback: dominant talent tab + stance/form
+    if (roleCode == 0 or specName == "") and type(GetTalentTabInfo) == "function" then
+        local bestTab, bestPts, bestName = 0, -1, ""
+        for tab = 1, 3 do
+            local okTab, tName, _, pts = pcall(GetTalentTabInfo, tab)
+            if okTab and type(pts) == "number" and pts > bestPts then
+                bestPts = pts
+                bestTab = tab
+                bestName = safeStr(tName)
+            end
+        end
+        if specName == "" and bestPts > 0 and bestName ~= "" then
+            specName = bestName
+        end
+        if roleCode == 0 then
+            local form = (type(GetShapeshiftForm) == "function") and safeNum(GetShapeshiftForm(), 0) or 0
+            if classFile == "WARRIOR" then
+                roleCode = (form == 2 or (bestPts > 0 and bestTab == 3)) and 1 or 3
+            elseif classFile == "DRUID" then
+                if form == 1 then
+                    roleCode = 1
+                elseif bestPts > 0 and bestTab == 3 then
+                    roleCode = 2
+                else
+                    roleCode = 3
+                end
+            elseif classFile == "PALADIN" then
+                if bestPts > 0 and bestTab == 2 then
+                    roleCode = 1
+                elseif bestPts > 0 and bestTab == 1 then
+                    roleCode = 2
+                else
+                    roleCode = 3
+                end
+            elseif classFile == "PRIEST" then
+                roleCode = (bestPts > 0 and bestTab == 3) and 3 or 2
+            elseif classFile == "SHAMAN" then
+                roleCode = (bestPts > 0 and bestTab == 3) and 2 or 3
+            elseif classFile == "DEATHKNIGHT" then
+                roleCode = (bestPts > 0 and bestTab == 1) and 1 or 3
+            elseif classFile == "MAGE" or classFile == "WARLOCK" or classFile == "HUNTER" or classFile == "ROGUE" then
+                roleCode = 3
+            end
+        end
+    end
+
+    -- Pure DPS fallback if talents not yet spent
+    if roleCode == 0 and (classFile == "MAGE" or classFile == "WARLOCK" or classFile == "HUNTER" or classFile == "ROGUE") then
+        roleCode = 3
+    end
+
+    if manualRoleOverride >= 1 and manualRoleOverride <= 3 then
+        roleCode = manualRoleOverride
+    end
+
+    return classCode, roleCode, specName
 end
 
 -- Map WoW Enum.PowerType to compact 0..5 code
@@ -266,16 +413,20 @@ local function updateBridge()
     local tgtExists  = safeBool(UnitExists("target"))
     local tgtKind    = getTargetKindCode()
 
-    -- OT / Aggro check (hostile target targeting player)
-    local isOtPlayer = false
+    -- 1.5 Player class, specialization & role (Tank / Healer / DPS)
+    local classCode, roleCode, specName = getPlayerClassRoleSpec()
+
+    -- Aggro check: separate "target targeting player" from "tank lost aggro to a non-tank teammate"
+    local isTargetingPlayer = false
+    local tankLostAggro = false
     if tgtExists and tgtKind >= 1 and tgtKind <= 4 then
         local okTot, totIsMe = pcall(UnitIsUnit, "targettarget", "player")
         if okTot and safeBool(totIsMe) then
-            isOtPlayer = true
+            isTargetingPlayer = true
         else
             local okThr, thr = pcall(UnitThreatSituation, "player", "target")
             if okThr and safeNum(thr, 0) == 3 then
-                isOtPlayer = true
+                isTargetingPlayer = true
             end
         end
     end
@@ -295,6 +446,20 @@ local function updateBridge()
     else
         groupCount = 0
         groupMode = 0
+    end
+
+    -- Tank lost-aggro check: in party/raid combat, hostile target is hitting a non-tank teammate!
+    if roleCode == 1 and inCombat and groupCount >= 2 and tgtExists and tgtKind >= 1 and tgtKind <= 4 and not isTargetingPlayer then
+        if safeBool(UnitExists("targettarget")) and safeBool(UnitIsPlayer("targettarget")) then
+            local totRole = ""
+            if type(UnitGroupRolesAssigned) == "function" then
+                local okR, rStr = pcall(UnitGroupRolesAssigned, "targettarget")
+                if okR then totRole = safeStr(rStr) end
+            end
+            if totRole ~= "TANK" then
+                tankLostAggro = true
+            end
+        end
     end
 
     -- Count dead / low-HP teammates (gracefully returns 255 if Secret Values in Retail 12.0)
@@ -357,17 +522,17 @@ local function updateBridge()
         resValLo = clamped % 256
     end
 
-    -- 4. Pack UTF-8 strings: zone\tplayer\ttarget\ttot (max 144 bytes)
+    -- 4. Pack UTF-8 strings: zone\tplayer\ttarget\ttot\tspec (max 72 bytes, pure binary immune to Gamma/HDR)
     local zoneName = safeStr(GetMinimapZoneText())
     if zoneName == "" then zoneName = safeStr(GetZoneText()) end
     local playerName = safeStr(UnitName("player"))
     local targetName = tgtExists and safeStr(UnitName("target")) or ""
     local totName = (tgtExists and safeBool(UnitExists("targettarget"))) and safeStr(UnitName("targettarget")) or ""
 
-    local payload = zoneName .. "\t" .. playerName .. "\t" .. targetName .. "\t" .. totName
-    if #payload > ROW1_MAX_BYTES then
+    local payload = zoneName .. "\t" .. playerName .. "\t" .. targetName .. "\t" .. totName .. "\t" .. specName
+    if #payload > UTF8_MAX_BYTES then
         -- Trim cleanly without breaking UTF-8 leading byte boundaries
-        local cut = ROW1_MAX_BYTES
+        local cut = UTF8_MAX_BYTES
         while cut > 0 do
             local b = string.byte(payload, cut + 1)
             if not b or b < 128 or b >= 192 then
@@ -379,7 +544,7 @@ local function updateBridge()
     end
     local utf8Len = #payload
 
-    -- 5. Encode Row 0 cells (Magic + Flags + Telemetry + Checksum)
+    -- 5. Encode Row 0 Protocol v2 (Magic A + Magic B + 18 pure-binary header bytes across cells 2..49)
     local flags1 = (inCombat and 1 or 0)
         + (isDead and 2 or 0)
         + (isMounted and 4 or 0)
@@ -387,7 +552,7 @@ local function updateBridge()
         + (isCasting and 16 or 0)
         + (petExists and 32 or 0)
         + (tgtExists and 64 or 0)
-        + (isOtPlayer and 128 or 0)
+        + (isTargetingPlayer and 128 or 0)
 
     local resType = getResourceTypeCode()
     local flags2 = (groupMode % 4)
@@ -396,49 +561,53 @@ local function updateBridge()
 
     local pLevel = math.max(0, math.min(255, safeNum(UnitLevel("player"), 0)))
     local flavor = getWowFlavorCode()
+    local lootAndAggro = (lastLootQuality % 8) + (tankLostAggro and 8 or 0)
+    local flavorRoleClass = (flavor % 4) + ((roleCode % 4) * 4) + ((classCode % 16) * 16)
 
-    local c2r, c2g, c2b = 1, flags1, flags2
-    local c3r, c3g, c3b = groupCount, pHpPct, pResPct
-    local c4r, c4g, c4b = petHpPct, tHpPct, math.min(255, partyDead)
-    local c5r, c5g, c5b = math.min(255, partyLow), pLevel, lastLootQuality
-    local c6r, c6g, c6b = resValHi, resValLo, utf8Len
-    local c7r, c7g      = flavor, heartbeat
-
-    local crc0 = 0
     local headerBytes = {
-        c2r, c2g, c2b,
-        c3r, c3g, c3b,
-        c4r, c4g, c4b,
-        c5r, c5g, c5b,
-        c6r, c6g, c6b,
-        c7r, c7g,
+        2, -- Protocol v2 (pure 0/255 binary, Gamma/HDR/Night-Light immune)
+        flags1,
+        flags2,
+        groupCount,
+        pHpPct,
+        pResPct,
+        petHpPct,
+        tHpPct,
+        math.min(255, partyDead),
+        math.min(255, partyLow),
+        pLevel,
+        lootAndAggro,
+        resValHi,
+        resValLo,
+        utf8Len,
+        flavorRoleClass,
+        heartbeat,
     }
+    local crc0 = 0
     for _, v in ipairs(headerBytes) do
         crc0 = bxor(crc0, v)
     end
+    headerBytes[18] = crc0
 
-    setCellRGB(row0[0], 255, 0, 255)    -- Magic A (Magenta)
-    setCellRGB(row0[1], 0, 255, 255)    -- Magic B (Cyan)
-    setCellRGB(row0[2], c2r, c2g, c2b)
-    setCellRGB(row0[3], c3r, c3g, c3b)
-    setCellRGB(row0[4], c4r, c4g, c4b)
-    setCellRGB(row0[5], c5r, c5g, c5b)
-    setCellRGB(row0[6], c6r, c6g, c6b)
-    setCellRGB(row0[7], c7r, c7g, crc0)
+    setCellRGB(row0[0], 255, 0, 255) -- Magic A (Magenta)
+    setCellRGB(row0[1], 0, 255, 255) -- Magic B (Cyan)
+    writeBinaryBytes(row0, 2, headerBytes, 18)
 
-    -- 6. Encode Row 1 UTF-8 payload + checksum cell
+    -- 6. Encode Rows 1..4 UTF-8 payload (72 bytes) + 3 checksum bytes (uXor, uSum, utf8Len) in pure binary
+    local utf8Bytes = {}
     local uXor, uSum = 0, 0
-    for i = 0, 47 do
-        local idx = i * 3
-        local b1 = (idx + 1 <= utf8Len) and string.byte(payload, idx + 1) or 0
-        local b2 = (idx + 2 <= utf8Len) and string.byte(payload, idx + 2) or 0
-        local b3 = (idx + 3 <= utf8Len) and string.byte(payload, idx + 3) or 0
-        if idx + 1 <= utf8Len then uXor = bxor(uXor, b1); uSum = (uSum + b1) % 256 end
-        if idx + 2 <= utf8Len then uXor = bxor(uXor, b2); uSum = (uSum + b2) % 256 end
-        if idx + 3 <= utf8Len then uXor = bxor(uXor, b3); uSum = (uSum + b3) % 256 end
-        setCellRGB(row1[i], b1, b2, b3)
+    for i = 1, UTF8_MAX_BYTES do
+        local bv = (i <= utf8Len) and string.byte(payload, i) or 0
+        utf8Bytes[i] = bv
+        if i <= utf8Len then
+            uXor = bxor(uXor, bv)
+            uSum = (uSum + bv) % 256
+        end
     end
-    setCellRGB(row1[48], uXor, uSum, utf8Len)
+    utf8Bytes[73] = uXor
+    utf8Bytes[74] = uSum
+    utf8Bytes[75] = utf8Len
+    writeBinaryBytes(utf8Cells, 0, utf8Bytes, 75)
 end
 
 -- Event & throttled OnUpdate driver
@@ -449,6 +618,10 @@ root:RegisterEvent("DISPLAY_SIZE_CHANGED")
 root:RegisterEvent("GROUP_ROSTER_UPDATE")
 root:RegisterEvent("PLAYER_TARGET_CHANGED")
 root:RegisterEvent("CHAT_MSG_LOOT")
+root:RegisterEvent("UPDATE_SHAPESHIFT_FORM")
+pcall(root.RegisterEvent, root, "PLAYER_SPECIALIZATION_CHANGED")
+pcall(root.RegisterEvent, root, "ACTIVE_TALENT_GROUP_CHANGED")
+pcall(root.RegisterEvent, root, "PLAYER_ROLES_ASSIGNED")
 
 root:SetScript("OnEvent", function(_, event, arg1)
     if event == "PLAYER_ENTERING_WORLD" or event == "UI_SCALE_CHANGED" or event == "DISPLAY_SIZE_CHANGED" then
@@ -470,10 +643,23 @@ root:SetScript("OnUpdate", function(_, elapsed)
     end
 end)
 
--- Optional slash command to check status (/gpb)
+-- Optional slash command to check status or override role (/gpb | /gpb role tank|heal|dps|auto)
 SLASH_GEMINIPETBRIDGE1 = "/gpb"
-SlashCmdList["GEMINIPETBRIDGE"] = function()
+SlashCmdList["GEMINIPETBRIDGE"] = function(msg)
+    local arg = string.lower(string.gsub(msg or "", "^%s*(.-)%s*$", "%1"))
+    if arg == "role tank" or arg == "tank" then
+        manualRoleOverride = 1
+    elseif arg == "role heal" or arg == "role healer" or arg == "heal" then
+        manualRoleOverride = 2
+    elseif arg == "role dps" or arg == "dps" then
+        manualRoleOverride = 3
+    elseif arg == "role auto" or arg == "auto" then
+        manualRoleOverride = 0
+    end
     layoutBridge()
     updateBridge()
-    DEFAULT_CHAT_FRAME:AddMessage("|cff4bd7f5[GeminiPetBridge]|r Active at top-left (Classic Era + Retail 12.0 safe).")
+    local _, rCode, sName = getPlayerClassRoleSpec()
+    local rLabel = (rCode == 1 and "TANK") or (rCode == 2 and "HEALER") or (rCode == 3 and "DAMAGER") or "AUTO"
+    local specPart = (sName ~= "") and (" · " .. sName) or ""
+    DEFAULT_CHAT_FRAME:AddMessage("|cff4bd7f5[GeminiPetBridge v2]|r Active | Role: " .. rLabel .. specPart .. " (override: /gpb tank|heal|dps|auto)")
 end

@@ -1495,6 +1495,7 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow, docum
         ok: true,
         source: 'stream_2stage',
         should_react: Boolean(ev.should_react),
+        bypass_cooldown: Boolean(ev.bypass_cooldown),
         scout_event: ev.scout_event || '',
         scout_reason: ev.scout_reason || '',
         sensitivity: config.proactiveSensitivity,
