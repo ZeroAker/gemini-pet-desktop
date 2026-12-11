@@ -5,7 +5,7 @@ DEBUG_HTML = """<!DOCTYPE html>
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Local GPU Vision Workbench — WoW 特化工作台</title>
+  <title>Local GPU Vision Workbench — 多遊戲視覺認知與訓練台</title>
   <style>
     * { box-sizing: border-box; }
     body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #0d101b; color: #e8eeff; padding: 16px 20px; }
@@ -93,7 +93,7 @@ DEBUG_HTML = """<!DOCTYPE html>
 <body>
   <div class="top">
     <div>
-      <div class="title">👁️ Local GPU Vision Workbench — 觀察日誌 & 魔獸世界 (WoW) 視覺訓練台</div>
+      <div class="title">👁️ Local GPU Vision Workbench — 多遊戲視覺認知 & 訓練工作台</div>
       <div class="meta" id="statusLine">載入狀態中...</div>
     </div>
     <div class="actions">
@@ -766,11 +766,15 @@ DEBUG_HTML = """<!DOCTYPE html>
             ${(ga.others || []).length ? `<span class="wchip target">🎯 辨識物件: ${esc(ga.others.join('、'))}</span>` : ''}
           </div>`;
         }
-        const ocrEntries = it.wow_ocr_texts && typeof it.wow_ocr_texts === 'object'
-          ? Object.entries(it.wow_ocr_texts).filter(([_, v]) => v)
+        const ocrObj = (it.ocr_texts && typeof it.ocr_texts === 'object' && Object.keys(it.ocr_texts).length)
+          ? it.ocr_texts
+          : (it.wow_ocr_texts && typeof it.wow_ocr_texts === 'object' ? it.wow_ocr_texts : null);
+        const ocrEntries = ocrObj
+          ? Object.entries(ocrObj).filter(([_, v]) => v)
           : [];
+        const ocrMsVal = it.ocr_ms || it.wow_ocr_ms || 0;
         const ocrBox = ocrEntries.length
-          ? `<div class="ev" style="border-left-color:#4bd7f5;background:rgba(75,215,245,0.08);color:#b7ecff;">🔤 4K OCR (${esc(it.wow_ocr_ms || 0)}ms)：${ocrEntries.map(([k, v]) => `[${esc(k)}] ${esc(v)}`).join(' ｜ ')}</div>`
+          ? `<div class="ev" style="border-left-color:#4bd7f5;background:rgba(75,215,245,0.08);color:#b7ecff;">🔤 4K OCR (${esc(ocrMsVal)}ms)：${ocrEntries.map(([k, v]) => `[${esc(k)}] ${esc(v)}`).join(' ｜ ')}</div>`
           : '';
         const teacherBtn = it.frame_id
           ? `<button type="button" onclick="sendFrameToTeacher(${origIdx})" style="font-size:11px;padding:3px 8px;" title="把此幀送交雲端 Gemini 4 Teacher 標註並加入 Stage B 訓練集">🤖 Teacher 標註</button>`
@@ -1638,7 +1642,10 @@ DEBUG_HTML = """<!DOCTYPE html>
       SQUAD_2:     { zh: '隊伍格 2', color: '#4b9bff', mode: 'atlas' },
       SQUAD_3:     { zh: '隊伍格 3', color: '#9b7bff', mode: 'atlas' },
       SQUAD_4:     { zh: '隊伍格 4', color: '#c882eb', mode: 'atlas' },
-      BOSS:        { zh: 'Boss 血條/頭像', color: '#ff5f5f', mode: 'atlas+ocr' },
+      BOSS:        { zh: 'Boss 血條區(支援1~4隻)', color: '#ff5f5f', mode: 'atlas+ocr' },
+      BOSS_2:      { zh: 'Boss 2 獨立血條(選填)', color: '#ff7b54', mode: 'atlas+ocr' },
+      BOSS_3:      { zh: 'Boss 3 獨立血條(選填)', color: '#ff9654', mode: 'atlas+ocr' },
+      BOSS_4:      { zh: 'Boss 4 獨立血條(選填)', color: '#ffb254', mode: 'atlas+ocr' },
       ZONE:        { zh: '區域/任務文字', color: '#ffaf46', mode: 'ocr' },
       DIALOG:      { zh: '對話角色/台詞', color: '#f5eb46', mode: 'ocr' },
       CROP_ONLY:   { zh: '✂️ 自由框選截圖存圖鑑（不改ROI）', color: '#ff82c4', mode: 'crop' }
@@ -1941,9 +1948,13 @@ DEBUG_HTML = """<!DOCTYPE html>
           return;
         }
         box.innerHTML = list.map(ent => {
+          const isBossThumb = ent.category === 'boss';
+          const thumbStyle = isBossThumb
+            ? 'width:136px;height:44px;object-fit:contain;background:#0a0d16;border-radius:6px;border:1px solid #4d3640;'
+            : 'width:54px;height:54px;object-fit:cover;border-radius:6px;border:1px solid #354166;';
           const thumbs = (ent.images || []).map(img => `
             <div style="position:relative;display:inline-block;">
-              <img src="/v1/vision/atlas/image/${encodeURIComponent(gameId)}/${encodeURIComponent(img)}?t=${Date.now()}" style="width:54px;height:54px;object-fit:cover;border-radius:6px;border:1px solid #354166;" />
+              <img src="/v1/vision/atlas/image/${encodeURIComponent(gameId)}/${encodeURIComponent(img)}?t=${Date.now()}" style="${thumbStyle}" />
               <button type="button" title="刪除此參考圖" onclick="deleteAtlasEntity('${esc(gameId)}','${esc(ent.id)}','${esc(img)}')" style="position:absolute;top:-5px;right:-5px;padding:0 4px;font-size:10px;line-height:14px;border-radius:999px;background:#3a1922;border-color:#ff7675;color:#ffd0d0;">×</button>
             </div>
           `).join('');

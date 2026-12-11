@@ -14,8 +14,8 @@ from typing import Any
 import cv2
 import numpy as np
 
-from vision.game_atlas import DinoV2OnnxEmbedder, is_informative_crop
 from vision.privacy import redact_sensitive_text
+from vision.visual_embedder import DinoV2OnnxEmbedder, is_informative_crop
 from vision.wow_vision import sanitize_wow_structured_state
 
 logger = logging.getLogger("vision.game_samples")
@@ -182,6 +182,95 @@ class GameSampleStore:
 
         self.load_config(force=True)
         self._load_samples(force=True)
+        self._migrate_legacy_wow_samples_if_needed()
+
+    def _migrate_legacy_wow_samples_if_needed(self) -> None:
+        """One-time seamless import of any legacy wow_golden_samples/ entries into unified GameSampleStore."""
+        legacy_dir = self.workspace_dir / "wow_golden_samples"
+        legacy_idx = legacy_dir / "samples.json"
+        if not legacy_idx.exists():
+            return
+        try:
+            raw = json.loads(legacy_idx.read_text(encoding="utf-8"))
+            if not isinstance(raw, list) or not raw:
+                return
+            with self._lock:
+                existing_ids = {str(s.get("id") or "") for s in self._load_samples(force=True)}
+                migrated = 0
+                for item in raw:
+                    if not isinstance(item, dict):
+                        continue
+                    sid = str(item.get("id") or "").strip()
+                    if not sid or sid in existing_ids:
+                        continue
+                    img_file = str(item.get("image_file") or "")
+                    img_path = legacy_dir / Path(img_file).name if img_file else None
+                    if img_path is None or not img_path.exists():
+                        continue
+                    ver = "retail" if item.get("wow_version") == "retail" else "forever"
+                    gid = f"wow-{ver}"
+                    gname = "魔獸世界：正式服" if ver == "retail" else "魔獸世界：永恆版"
+                    self.save_sample(
+                        game_id=gid,
+                        game_name=gname,
+                        ground_truth=item.get("ground_truth") if isinstance(item.get("ground_truth"), dict) else {},
+                        jpeg_bytes=img_path.read_bytes(),
+                        scene_type="other",
+                        source="legacy_wow",
+                        pinned=bool(item.get("pinned", True)),
+                        note=str(item.get("note") or ""),
+                        sample_id=sid,
+                    )
+                    existing_ids.add(sid)
+                    migrated += 1
+                if migrated:
+                    logger.info("Migrated %d legacy WoW golden sample(s) into unified GameSampleStore", migrated)
+        except Exception as exc:
+            logger.warning("Legacy WoW sample migration skipped: %s", exc)
+
+    def list_wow_samples(self) -> list[dict[str, Any]]:
+        """List unified WoW samples with backward-compatible wow_version field."""
+        out: list[dict[str, Any]] = []
+        for s in self.list_samples():
+            gid = str(s.get("game_id") or "")
+            if not gid.startswith("wow"):
+                continue
+            ver = "retail" if "retail" in gid else "forever"
+            out.append({**s, "wow_version": ver})
+        return out
+
+    def select_wow_few_shot(self, wow_version: str, max_count: int = 2) -> list[dict[str, Any]]:
+        """Select pinned/recent WoW few-shot samples from the unified store."""
+        if max_count <= 0:
+            return []
+        ver = "retail" if wow_version == "retail" else "forever"
+        all_wow = list(reversed(self.list_wow_samples()))  # oldest -> newest
+        same_ver = [s for s in all_wow if s.get("wow_version") == ver]
+        pool = same_ver if same_ver else all_wow
+        if not pool:
+            return []
+        pinned = [s for s in reversed(pool) if s.get("pinned")]
+        unpinned = [s for s in reversed(pool) if not s.get("pinned")]
+        ordered = (pinned + unpinned)[:max_count]
+
+        results: list[dict[str, Any]] = []
+        for s in ordered:
+            img_path = self.images_dir / Path(str(s.get("image_file") or "")).name
+            if not img_path.exists():
+                continue
+            try:
+                b64 = base64.b64encode(img_path.read_bytes()).decode("ascii")
+                results.append(
+                    {
+                        "id": s["id"],
+                        "wow_version": s.get("wow_version", ver),
+                        "image_b64": b64,
+                        "ground_truth": sanitize_wow_structured_state(s.get("ground_truth")),
+                    }
+                )
+            except OSError:
+                continue
+        return results
 
     def load_config(self, force: bool = False) -> dict[str, Any]:
         with self._lock:

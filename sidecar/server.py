@@ -37,6 +37,10 @@ from vision.game_samples import GameSampleStore
 from vision.privacy import evaluate_privacy
 from vision.stream_watcher import StreamConfigStore, StreamWatcher
 from vision.vlm_client import LocalVlmClient, get_default_vlm_prompts_dict, normalize_vlm_prompts
+from vision.job_broker import VisionJobBroker
+from vision.ocr_engine import WinRtOcrWorker
+from vision.vision_pipeline import run_generic_analysis_pipeline, run_wow_analysis_pipeline
+from vision.visual_embedder import DinoV2OnnxEmbedder
 from vision.wow_bridge import (
     bridge_to_party_info,
     bridge_to_resource_info,
@@ -44,9 +48,8 @@ from vision.wow_bridge import (
     decode_wow_bridge_with_diag,
     merge_bridge_into_ocr_texts,
 )
-from vision.wow_ocr import WinRtOcrWorker
+from vision.wow_ocr import read_wow_rois
 from vision.wow_vision import (
-    WowGoldenSampleStore,
     WowProfileStore,
     build_party_debug_image,
     build_wow_composite_image,
@@ -93,10 +96,11 @@ class VisionServiceContext:
         if self._external_vlm_prompts_path is not None:
             self._load_external_vlm_prompts_if_needed(force=True)
         self.wow_profile = WowProfileStore(self.workspace_dir)
-        self.wow_samples = WowGoldenSampleStore(self.workspace_dir)
-        self.wow_ocr = WinRtOcrWorker()
-        self.game_atlas = GameAtlasStore(self.workspace_dir)
-        self.game_samples = GameSampleStore(self.workspace_dir, neural_embedder=self.game_atlas.neural_embedder)
+        self.ocr_engine = WinRtOcrWorker()
+        self.visual_embedder = DinoV2OnnxEmbedder(self.workspace_dir / "models" / "dinov2_small.onnx")
+        self.game_atlas = GameAtlasStore(self.workspace_dir, neural_embedder=self.visual_embedder)
+        self.game_samples = GameSampleStore(self.workspace_dir, neural_embedder=self.visual_embedder)
+        self.job_broker = VisionJobBroker(game_atlas=self.game_atlas, game_samples=self.game_samples)
         self.stream_config = StreamConfigStore(self.workspace_dir)
         self.capturer = GpuScreenCapturer(self.settings.capture)
         self.vlm = LocalVlmClient(self.settings.vlm)
@@ -335,7 +339,7 @@ class VisionServiceContext:
             self.game_atlas.analyze_frame(
                 img.raw_bgr,
                 game_id_override=effective_gid,
-                ocr_worker=self.wow_ocr,
+                ocr_worker=self.ocr_engine,
                 allow_auto_learn=False,
             )
             if (effective_gid and img.raw_bgr is not None)
@@ -418,7 +422,7 @@ class VisionServiceContext:
         res = self.game_atlas.analyze_frame(
             raw_bgr,
             game_id_override=game_id,
-            ocr_worker=self.wow_ocr,
+            ocr_worker=self.ocr_engine,
             allow_auto_learn=False,
         )
         if not res:
@@ -513,12 +517,12 @@ class VisionServiceContext:
             party_info = bridge_to_party_info(bridge_info)
             # Only run OCR on DPS/ALERT when bridge already supplies exact ZONE/PLAYER/TARGET/ToT/RESOURCE
             ocr_rois = {k: v for k, v in rois.items() if k in ("DPS", "ALERT")}
-            ocr_texts, ocr_ms = self.wow_ocr.read_wow_rois(raw_bgr, ocr_rois) if ocr_rois else ({}, 0.0)
+            ocr_texts, ocr_ms = read_wow_rois(self.ocr_engine, raw_bgr, ocr_rois) if ocr_rois else ({}, 0.0)
             ocr_texts = merge_bridge_into_ocr_texts(bridge_info, ocr_texts)
             resource_info = bridge_to_resource_info(bridge_info)
         else:
             party_info = detect_wow_party_blocks(raw_bgr, rois.get("PARTY")) if "PARTY" in rois else None
-            ocr_texts, ocr_ms = self.wow_ocr.read_wow_rois(raw_bgr, rois)
+            ocr_texts, ocr_ms = read_wow_rois(self.ocr_engine, raw_bgr, rois)
             resource_info = (
                 detect_wow_resource_bar(raw_bgr, rois.get("RESOURCE"), ocr_texts.get("RESOURCE", ""))
                 if "RESOURCE" in rois
@@ -593,7 +597,7 @@ class VisionServiceContext:
 
     def close(self) -> None:
         self.stream_watcher.stop()
-        self.wow_ocr.close()
+        self.ocr_engine.close()
         self.capturer.close()
         self.vlm.close()
 
@@ -679,77 +683,17 @@ class VisionServiceContext:
             else (app_hint.display_name if app_hint and app_hint.display_name else decision.foreground_app_identity)
         )
 
-        vlm_img_b64 = img.jpeg_b64
-        vlm_w, vlm_h = img.width, img.height
-        wow_roi_slots: list[str] = []
-        wow_few_shot_count = 0
-        wow_ocr_texts: dict[str, str] = {}
-        wow_ocr_ms = 0.0
-        wow_party_info: dict[str, Any] | None = None
-        wow_resource_info: dict[str, Any] | None = None
-        wow_bridge_info: dict[str, Any] | None = None
-        atlas_res: dict[str, Any] | None = None
-
         if use_wow and wow_version and wow_profile is not None:
-            ver_rois = (wow_profile.get("rois") or {}).get(wow_version) or {}
-            if img.raw_bgr is not None:
-                wow_bridge_info = decode_wow_bridge(img.raw_bgr)
-                if wow_bridge_info:
-                    self.update_wow_bridge(wow_bridge_info)
-                    wow_party_info = bridge_to_party_info(wow_bridge_info)
-                    wow_resource_info = bridge_to_resource_info(wow_bridge_info)
-                    ocr_rois = {k: v for k, v in ver_rois.items() if k in ("DPS", "ALERT")}
-                    if ocr_rois:
-                        wow_ocr_texts, wow_ocr_ms = self.wow_ocr.read_wow_rois(img.raw_bgr, ocr_rois)
-                    wow_ocr_texts = merge_bridge_into_ocr_texts(wow_bridge_info, wow_ocr_texts)
-                elif ver_rois:
-                    wow_party_info = detect_wow_party_blocks(img.raw_bgr, ver_rois.get("PARTY")) if "PARTY" in ver_rois else None
-                    wow_ocr_texts, wow_ocr_ms = self.wow_ocr.read_wow_rois(img.raw_bgr, ver_rois)
-                    wow_resource_info = (
-                        detect_wow_resource_bar(img.raw_bgr, ver_rois.get("RESOURCE"), wow_ocr_texts.get("RESOURCE", ""))
-                        if "RESOURCE" in ver_rois
-                        else None
-                    )
-                if ver_rois:
-                    comp_rois = {k: v for k, v in ver_rois.items() if k in ("DPS", "ALERT")} if wow_bridge_info else ver_rois
-                    vlm_img_b64, vlm_w, vlm_h, wow_roi_slots = build_wow_composite_image(
-                        img.raw_bgr,
-                        comp_rois,
-                        overview_max_width=min(1280, img.width),
-                        overview_max_height=min(720, img.height),
-                        jpeg_quality=max(88, self.settings.capture.jpeg_quality),
-                        use_hud_strip=bool(wow_profile.get("use_hud_strip", True)) and bool(comp_rois),
-                        party_info=wow_party_info,
-                    )
-            few_shots = (
-                []
-                if wow_bridge_info
-                else (
-                    self.wow_samples.select_few_shot(wow_version, int(wow_profile.get("max_few_shot", 2)))
-                    if wow_profile.get("use_few_shot", True)
-                    else []
-                )
-            )
-            wow_few_shot_count = len(few_shots)
-            frame_id = self.store_cached_frame(
-                composite_b64=vlm_img_b64,
-                raw_b64=img.jpeg_b64,
+            pipe = run_wow_analysis_pipeline(
+                self,
                 raw_bgr=img.raw_bgr,
+                base_jpeg_b64=img.jpeg_b64,
+                width=img.width,
+                height=img.height,
                 wow_version=wow_version,
-                app_title=effective_identity or decision.foreground_title,
-                width=vlm_w,
-                height=vlm_h,
-            )
-            parsed, vlm_ms = self.vlm.analyze_wow(
-                vlm_img_b64,
-                wow_version=wow_version,
-                profile=wow_profile,
-                active_roi_slots=wow_roi_slots,
-                ocr_texts=wow_ocr_texts,
-                party_info=wow_party_info,
-                resource_info=wow_resource_info,
-                bridge_info=wow_bridge_info,
-                few_shot_samples=few_shots,
+                wow_profile=wow_profile,
+                foreground_title=decision.foreground_title,
+                effective_identity=effective_identity,
                 proactive=False,
                 user_prompt=user_prompt,
                 vlm_prompts=self.get_active_vlm_prompts(body.get("vlm_prompts")),
@@ -757,42 +701,37 @@ class VisionServiceContext:
                 model=str(body.get("model") or "") or None,
             )
         else:
-            frame_id = self.store_cached_frame(
-                composite_b64=img.jpeg_b64,
-                raw_b64=img.jpeg_b64,
+            pipe = run_generic_analysis_pipeline(
+                self,
                 raw_bgr=img.raw_bgr,
-                wow_version=wow_version,
-                app_title=effective_identity or decision.foreground_title,
+                base_jpeg_b64=img.jpeg_b64,
                 width=img.width,
                 height=img.height,
-            )
-            if atlas_profile and img.raw_bgr is not None:
-                atlas_res = self.game_atlas.analyze_frame(
-                    img.raw_bgr,
-                    game_id_override=atlas_profile["id"],
-                    ocr_worker=self.wow_ocr,
-                )
-            dyn_few_shots = (
-                self.game_samples.select_dynamic_few_shot(atlas_profile["id"], img.raw_bgr)
-                if (atlas_profile and img.raw_bgr is not None)
-                else []
-            )
-            wow_few_shot_count = len(dyn_few_shots)
-            parsed, vlm_ms = self.vlm.analyze_capture(
-                img.jpeg_b64,
-                decision.foreground_title,
-                user_prompt,
-                app_identity=effective_identity,
                 process_name=decision.foreground_process,
+                foreground_title=decision.foreground_title,
+                exe_path=decision.foreground_exe_path,
+                effective_identity=effective_identity,
+                wow_version=wow_version,
                 focus_prompt=app_hint.focus_prompt if app_hint else "",
-                atlas_prompt_block=str(atlas_res.get("prompt_block") or "") if atlas_res else "",
-                few_shot_samples=dyn_few_shots,
                 extra_tags=app_hint.tags if app_hint else None,
+                proactive=False,
+                user_prompt=user_prompt,
                 vlm_prompts=self.get_active_vlm_prompts(body.get("vlm_prompts")),
                 ollama_url=str(body.get("ollama_url") or "") or None,
                 model=str(body.get("model") or "") or None,
+                atlas_profile=atlas_profile,
             )
-            merge_atlas_into_parsed(parsed, atlas_res)
+
+        parsed = pipe["parsed"]
+        vlm_ms = pipe["vlm_ms"]
+        frame_id = pipe["frame_id"]
+        vlm_w, vlm_h = pipe["vlm_w"], pipe["vlm_h"]
+        wow_roi_slots = pipe["wow_roi_slots"]
+        wow_few_shot_count = pipe["few_shot_count"]
+        ocr_texts = pipe["ocr_texts"]
+        ocr_ms = pipe["ocr_ms"]
+        wow_party_info = pipe["wow_party_info"]
+        atlas_res = pipe["atlas_res"]
 
         total_ms = (time.perf_counter() - t0) * 1000.0
         logger.info(
@@ -834,8 +773,10 @@ class VisionServiceContext:
                 "wow_state": parsed.get("wow_state") if use_wow else None,
                 "wow_roi_slots": wow_roi_slots,
                 "wow_few_shot_count": wow_few_shot_count,
-                "wow_ocr_texts": wow_ocr_texts,
-                "wow_ocr_ms": wow_ocr_ms,
+                "ocr_texts": ocr_texts,
+                "ocr_ms": ocr_ms,
+                "wow_ocr_texts": ocr_texts if use_wow else {},
+                "wow_ocr_ms": ocr_ms if use_wow else 0.0,
                 "wow_party_count": int(wow_party_info["count"]) if wow_party_info else -1,
                 "game_atlas": atlas_log,
                 "app_title": effective_identity or decision.foreground_title,
@@ -928,77 +869,17 @@ class VisionServiceContext:
             else (app_hint.display_name if app_hint and app_hint.display_name else decision.foreground_app_identity)
         )
 
-        vlm_img_b64 = img.jpeg_b64
-        vlm_w, vlm_h = img.width, img.height
-        wow_roi_slots: list[str] = []
-        wow_few_shot_count = 0
-        wow_ocr_texts: dict[str, str] = {}
-        wow_ocr_ms = 0.0
-        wow_party_info: dict[str, Any] | None = None
-        wow_resource_info: dict[str, Any] | None = None
-        wow_bridge_info: dict[str, Any] | None = None
-        atlas_res: dict[str, Any] | None = None
-
         if use_wow and wow_version and wow_profile is not None:
-            ver_rois = (wow_profile.get("rois") or {}).get(wow_version) or {}
-            if img.raw_bgr is not None:
-                wow_bridge_info = decode_wow_bridge(img.raw_bgr)
-                if wow_bridge_info:
-                    self.update_wow_bridge(wow_bridge_info)
-                    wow_party_info = bridge_to_party_info(wow_bridge_info)
-                    wow_resource_info = bridge_to_resource_info(wow_bridge_info)
-                    ocr_rois = {k: v for k, v in ver_rois.items() if k in ("DPS", "ALERT")}
-                    if ocr_rois:
-                        wow_ocr_texts, wow_ocr_ms = self.wow_ocr.read_wow_rois(img.raw_bgr, ocr_rois)
-                    wow_ocr_texts = merge_bridge_into_ocr_texts(wow_bridge_info, wow_ocr_texts)
-                elif ver_rois:
-                    wow_party_info = detect_wow_party_blocks(img.raw_bgr, ver_rois.get("PARTY")) if "PARTY" in ver_rois else None
-                    wow_ocr_texts, wow_ocr_ms = self.wow_ocr.read_wow_rois(img.raw_bgr, ver_rois)
-                    wow_resource_info = (
-                        detect_wow_resource_bar(img.raw_bgr, ver_rois.get("RESOURCE"), wow_ocr_texts.get("RESOURCE", ""))
-                        if "RESOURCE" in ver_rois
-                        else None
-                    )
-                if ver_rois:
-                    comp_rois = {k: v for k, v in ver_rois.items() if k in ("DPS", "ALERT")} if wow_bridge_info else ver_rois
-                    vlm_img_b64, vlm_w, vlm_h, wow_roi_slots = build_wow_composite_image(
-                        img.raw_bgr,
-                        comp_rois,
-                        overview_max_width=min(1280 if wow_bridge_info else 1152, img.width),
-                        overview_max_height=min(720 if wow_bridge_info else 648, img.height),
-                        jpeg_quality=max(88, self.settings.capture.jpeg_quality),
-                        use_hud_strip=bool(wow_profile.get("use_hud_strip", True)) and bool(comp_rois),
-                        party_info=wow_party_info,
-                    )
-            few_shots = (
-                []
-                if wow_bridge_info
-                else (
-                    self.wow_samples.select_few_shot(wow_version, int(wow_profile.get("max_few_shot", 2)))
-                    if wow_profile.get("use_few_shot", True)
-                    else []
-                )
-            )
-            wow_few_shot_count = len(few_shots)
-            frame_id = self.store_cached_frame(
-                composite_b64=vlm_img_b64,
-                raw_b64=img.jpeg_b64,
+            pipe = run_wow_analysis_pipeline(
+                self,
                 raw_bgr=img.raw_bgr,
+                base_jpeg_b64=img.jpeg_b64,
+                width=img.width,
+                height=img.height,
                 wow_version=wow_version,
-                app_title=effective_identity or decision.foreground_title,
-                width=vlm_w,
-                height=vlm_h,
-            )
-            parsed, vlm_ms = self.vlm.analyze_wow(
-                vlm_img_b64,
-                wow_version=wow_version,
-                profile=wow_profile,
-                active_roi_slots=wow_roi_slots,
-                ocr_texts=wow_ocr_texts,
-                party_info=wow_party_info,
-                resource_info=wow_resource_info,
-                bridge_info=wow_bridge_info,
-                few_shot_samples=few_shots,
+                wow_profile=wow_profile,
+                foreground_title=decision.foreground_title,
+                effective_identity=effective_identity,
                 proactive=True,
                 sensitivity=sensitivity,
                 vlm_prompts=self.get_active_vlm_prompts(body.get("vlm_prompts")),
@@ -1006,42 +887,37 @@ class VisionServiceContext:
                 model=str(body.get("model") or "") or None,
             )
         else:
-            frame_id = self.store_cached_frame(
-                composite_b64=img.jpeg_b64,
-                raw_b64=img.jpeg_b64,
+            pipe = run_generic_analysis_pipeline(
+                self,
                 raw_bgr=img.raw_bgr,
-                wow_version=wow_version,
-                app_title=effective_identity or decision.foreground_title,
+                base_jpeg_b64=img.jpeg_b64,
                 width=img.width,
                 height=img.height,
-            )
-            if atlas_profile and img.raw_bgr is not None:
-                atlas_res = self.game_atlas.analyze_frame(
-                    img.raw_bgr,
-                    game_id_override=atlas_profile["id"],
-                    ocr_worker=self.wow_ocr,
-                )
-            dyn_few_shots = (
-                self.game_samples.select_dynamic_few_shot(atlas_profile["id"], img.raw_bgr)
-                if (atlas_profile and img.raw_bgr is not None)
-                else []
-            )
-            wow_few_shot_count = len(dyn_few_shots)
-            parsed, vlm_ms = self.vlm.analyze_proactive(
-                img.jpeg_b64,
-                decision.foreground_title,
-                sensitivity,
-                app_identity=effective_identity,
                 process_name=decision.foreground_process,
+                foreground_title=decision.foreground_title,
+                exe_path=decision.foreground_exe_path,
+                effective_identity=effective_identity,
+                wow_version=wow_version,
                 focus_prompt=app_hint.focus_prompt if app_hint else "",
-                atlas_prompt_block=str(atlas_res.get("prompt_block") or "") if atlas_res else "",
-                few_shot_samples=dyn_few_shots,
                 extra_tags=app_hint.tags if app_hint else None,
+                proactive=True,
+                sensitivity=sensitivity,
                 vlm_prompts=self.get_active_vlm_prompts(body.get("vlm_prompts")),
                 ollama_url=str(body.get("ollama_url") or "") or None,
                 model=str(body.get("model") or "") or None,
+                atlas_profile=atlas_profile,
             )
-            merge_atlas_into_parsed(parsed, atlas_res)
+
+        parsed = pipe["parsed"]
+        vlm_ms = pipe["vlm_ms"]
+        frame_id = pipe["frame_id"]
+        vlm_w, vlm_h = pipe["vlm_w"], pipe["vlm_h"]
+        wow_roi_slots = pipe["wow_roi_slots"]
+        wow_few_shot_count = pipe["few_shot_count"]
+        ocr_texts = pipe["ocr_texts"]
+        ocr_ms = pipe["ocr_ms"]
+        wow_party_info = pipe["wow_party_info"]
+        atlas_res = pipe["atlas_res"]
 
         total_ms = (time.perf_counter() - t0) * 1000.0
         logger.info(
@@ -1085,8 +961,10 @@ class VisionServiceContext:
                 "wow_state": parsed.get("wow_state") if use_wow else None,
                 "wow_roi_slots": wow_roi_slots,
                 "wow_few_shot_count": wow_few_shot_count,
-                "wow_ocr_texts": wow_ocr_texts,
-                "wow_ocr_ms": wow_ocr_ms,
+                "ocr_texts": ocr_texts,
+                "ocr_ms": ocr_ms,
+                "wow_ocr_texts": ocr_texts if use_wow else {},
+                "wow_ocr_ms": ocr_ms if use_wow else 0.0,
                 "wow_party_count": int(wow_party_info["count"]) if wow_party_info else -1,
                 "game_atlas": atlas_log,
                 "sensitivity": sensitivity,
@@ -1298,20 +1176,20 @@ def make_handler(ctx: VisionServiceContext, server_ref: list[ThreadingHTTPServer
                 )
                 return
             if path_only == "/v1/vision/wow/samples":
-                samples = ctx.wow_samples.list_samples()
+                samples = ctx.game_samples.list_wow_samples()
                 self._send_json(
                     200,
                     {
                         "ok": True,
                         "count": len(samples),
                         "samples": samples,
-                        "dataset_path": str(ctx.wow_samples.dataset_path),
+                        "dataset_path": str(ctx.game_samples.dataset_path),
                     },
                 )
                 return
             if path_only.startswith("/v1/vision/wow/sample-image/"):
                 sid = path_only[len("/v1/vision/wow/sample-image/") :].strip()
-                raw = ctx.wow_samples.get_sample_image_bytes(sid)
+                raw = ctx.game_samples.get_image_bytes(sid, is_draft=False)
                 if not raw:
                     self._send_json(404, {"ok": False, "error": "Sample image not found"})
                     return
@@ -1335,9 +1213,9 @@ def make_handler(ctx: VisionServiceContext, server_ref: list[ThreadingHTTPServer
                 stream_st = ctx.stream_watcher.get_status()
                 status["captureBackend"] = ctx.capturer.backend_name
                 status["cropMode"] = ctx.settings.capture.crop_mode
-                status["wowSamplesCount"] = len(ctx.wow_samples.list_samples())
+                status["wowSamplesCount"] = len(ctx.game_samples.list_wow_samples())
                 status["atlasEntitiesCount"] = sum(p.get("entity_count", 0) for p in ctx.game_atlas.list_profiles_summary())
-                status["atlasBackend"] = ctx.game_atlas.neural_embedder.backend_name
+                status["atlasBackend"] = ctx.visual_embedder.backend_name
                 status["multiSamplesCount"] = len(ctx.game_samples.list_samples())
                 status["multiDraftsCount"] = len(ctx.game_samples.load_drafts())
                 status["streamActive"] = stream_st["active"]
@@ -1391,16 +1269,13 @@ def make_handler(ctx: VisionServiceContext, server_ref: list[ThreadingHTTPServer
                     self._send_json(200, ctx.handle_atlas_test_match(body))
                 elif path_only == "/v1/vision/atlas/trigger-auto-cal":
                     self._send_json(200, ctx.handle_atlas_trigger_auto_cal(body))
-                elif path_only == "/v1/vision/atlas/jobs/pop":
-                    job = ctx.game_atlas.pop_next_job() or ctx.game_samples.pop_next_job()
+                elif path_only in ("/v1/vision/jobs/pop", "/v1/vision/atlas/jobs/pop"):
+                    job = ctx.job_broker.pop_next_job()
                     self._send_json(200, {"ok": True, "job": job})
-                elif path_only == "/v1/vision/atlas/jobs/complete":
+                elif path_only in ("/v1/vision/jobs/complete", "/v1/vision/atlas/jobs/complete"):
                     jid = str(body.get("job_id") or "").strip()
                     res_obj = body.get("result") if isinstance(body.get("result"), dict) else {}
-                    if jid.startswith("job_lbl_"):
-                        self._send_json(200, ctx.game_samples.complete_job(jid, res_obj))
-                    else:
-                        self._send_json(200, ctx.game_atlas.complete_job(jid, res_obj))
+                    self._send_json(200, ctx.job_broker.complete_job(jid, res_obj))
                 elif path_only == "/v1/vision/samples/config":
                     saved_cfg = ctx.game_samples.save_config(body)
                     self._send_json(200, {"ok": True, "config": saved_cfg})
@@ -1489,13 +1364,15 @@ def make_handler(ctx: VisionServiceContext, server_ref: list[ThreadingHTTPServer
                     if not cached:
                         self._send_json(404, {"ok": False, "error": "找不到該快取截圖，請重新截圖"})
                         return
-                    wow_ver = str(body.get("wow_version") or cached.get("wow_version") or "forever")
+                    wow_ver = "retail" if str(body.get("wow_version") or cached.get("wow_version") or "forever") == "retail" else "forever"
                     gt = body.get("ground_truth") if isinstance(body.get("ground_truth"), dict) else {}
                     pinned = bool(body.get("pinned", True))
-                    saved_sample = ctx.wow_samples.save_sample(
+                    saved_sample = ctx.game_samples.save_sample(
+                        game_id=f"wow-{wow_ver}",
+                        game_name="魔獸世界：正式服" if wow_ver == "retail" else "魔獸世界：永恆版",
                         jpeg_bytes=cached["composite_jpeg"],
-                        wow_version=wow_ver,
                         ground_truth=gt,
+                        source="manual",
                         pinned=pinned,
                         note=str(body.get("note") or ""),
                     )
@@ -1503,20 +1380,20 @@ def make_handler(ctx: VisionServiceContext, server_ref: list[ThreadingHTTPServer
                         200,
                         {
                             "ok": True,
-                            "sample": saved_sample,
-                            "dataset_path": str(ctx.wow_samples.dataset_path),
+                            "sample": {**saved_sample, "wow_version": wow_ver},
+                            "dataset_path": str(ctx.game_samples.dataset_path),
                         },
                     )
                 elif path_only == "/v1/vision/wow/samples/pin":
                     sid = str(body.get("id") or "").strip()
-                    updated = ctx.wow_samples.toggle_pin(sid, bool(body.get("pinned", False)))
+                    updated = ctx.game_samples.toggle_pin(sid, bool(body.get("pinned", False)))
                     if not updated:
                         self._send_json(404, {"ok": False, "error": "Sample not found"})
                         return
                     self._send_json(200, {"ok": True, "sample": updated})
                 elif path_only == "/v1/vision/wow/samples/delete":
                     sid = str(body.get("id") or "").strip()
-                    deleted = ctx.wow_samples.delete_sample(sid)
+                    deleted = ctx.game_samples.delete_sample(sid)
                     self._send_json(200, {"ok": deleted})
                 elif path_only == "/v1/vision/stream/config":
                     saved_cfg = ctx.stream_watcher.update_config(body)

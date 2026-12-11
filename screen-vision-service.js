@@ -1648,7 +1648,7 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow, docum
   async function popAtlasJob() {
     const healthy = await gpuSidecar.isHealthy(400);
     if (!healthy) return null;
-    const res = await gpuSidecar.postJson('/v1/vision/atlas/jobs/pop', {}, 2500);
+    const res = await gpuSidecar.postJson('/v1/vision/jobs/pop', {}, 2500);
     if (res && res.ok && res.job && res.job.job_id) {
       return res.job;
     }
@@ -1660,7 +1660,7 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow, docum
     const healthy = await gpuSidecar.isHealthy(600);
     if (!healthy) return { ok: false, error: 'GPU Vision Sidecar 未啟動' };
     return gpuSidecar.postJson(
-      '/v1/vision/atlas/jobs/complete',
+      '/v1/vision/jobs/complete',
       { job_id: String(jobId), result: result && typeof result === 'object' ? result : {} },
       6000
     );

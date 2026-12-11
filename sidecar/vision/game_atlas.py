@@ -1,12 +1,9 @@
 from __future__ import annotations
 
-import base64
 from collections import deque
 import json
 import logging
 import re
-import shutil
-import tempfile
 import threading
 import time
 import uuid
@@ -17,6 +14,18 @@ import cv2
 import numpy as np
 
 from vision.privacy import redact_sensitive_text
+from vision.visual_embedder import (
+    MIN_PORTRAIT_BRIGHTNESS,
+    MIN_PORTRAIT_SATURATION,
+    MIN_PORTRAIT_SHARPNESS,
+    DinoV2OnnxEmbedder,
+    compare_visual_features,
+    compute_crop_quality,
+    encode_bgr_jpeg_b64 as _encode_bgr_jpeg_b64,
+    extract_visual_features,
+    is_clean_portrait_for_auto_learn,
+    is_informative_crop,
+)
 
 logger = logging.getLogger("vision.game_atlas")
 
@@ -27,8 +36,19 @@ GAME_ROI_SLOTS: tuple[str, ...] = (
     "SQUAD_3",
     "SQUAD_4",
     "BOSS",
+    "BOSS_2",
+    "BOSS_3",
+    "BOSS_4",
     "ZONE",
     "DIALOG",
+)
+
+PORTRAIT_SLOT_NAMES: frozenset[str] = frozenset(
+    {"ACTIVE_CHAR", "SQUAD_1", "SQUAD_2", "SQUAD_3", "SQUAD_4"}
+)
+
+BOSS_SLOT_NAMES: frozenset[str] = frozenset(
+    {"BOSS", "BOSS_2", "BOSS_3", "BOSS_4"}
 )
 
 GAME_ROI_DEFAULT_MODES: dict[str, str] = {
@@ -38,6 +58,9 @@ GAME_ROI_DEFAULT_MODES: dict[str, str] = {
     "SQUAD_3": "atlas",
     "SQUAD_4": "atlas",
     "BOSS": "atlas+ocr",
+    "BOSS_2": "atlas+ocr",
+    "BOSS_3": "atlas+ocr",
+    "BOSS_4": "atlas+ocr",
     "ZONE": "ocr",
     "DIALOG": "ocr",
 }
@@ -68,9 +91,6 @@ MAX_AUTO_IMAGES_PER_ENTITY = 8
 SKIN_DEDUPE_SIM_THRESHOLD = 0.76
 STABILITY_MATCH_SIM_THRESHOLD = 0.90
 STABILITY_MATCH_NCC_THRESHOLD = 0.85
-MIN_PORTRAIT_SHARPNESS = 1850.0
-MIN_PORTRAIT_BRIGHTNESS = 65.0
-MIN_PORTRAIT_SATURATION = 26.0
 
 
 def _slugify_game_id(raw: str) -> str:
@@ -102,7 +122,19 @@ def _box_iou(a: list[int], b: list[int]) -> float:
 
 def _ordered_atlas_slots(rois: dict[str, list[int]]) -> list[str]:
     """Always scan character/squad slots before BOSS so party portraits are learned immediately."""
-    priority = ("ACTIVE_CHAR", "SQUAD_1", "SQUAD_2", "SQUAD_3", "SQUAD_4", "BOSS", "ZONE", "DIALOG")
+    priority = (
+        "ACTIVE_CHAR",
+        "SQUAD_1",
+        "SQUAD_2",
+        "SQUAD_3",
+        "SQUAD_4",
+        "BOSS",
+        "BOSS_2",
+        "BOSS_3",
+        "BOSS_4",
+        "ZONE",
+        "DIALOG",
+    )
     ordered = [s for s in priority if s in rois]
     for s in rois:
         if s not in ordered:
@@ -317,341 +349,65 @@ def crop_normalized_box(bgr: np.ndarray, box: list[int]) -> np.ndarray | None:
     return crop if crop.size > 0 else None
 
 
-def is_informative_crop(bgr: np.ndarray) -> bool:
-    """Reject solid black/white/blank loading frames or near-empty crops before cloud discovery."""
-    if bgr is None or bgr.size == 0:
-        return False
-    h, w = bgr.shape[:2]
-    if w < 16 or h < 16:
-        return False
-    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
-    mean_val = float(gray.mean())
-    std_val = float(gray.std())
-    return 12.0 <= mean_val <= 246.0 and std_val >= 16.0
+def parse_boss_names_from_ocr(ocr_text: str) -> list[str]:
+    """Parse 1..4 Boss names from a single or multi-boss HUD OCR string (e.g. 'Lv.80 斑蝶  Lv.80 囿巢鳥')."""
+    raw = str(ocr_text or "").strip()
+    if not raw:
+        return []
+    # Strip HP counters like '12345/50000', percentages like '78%', and standalone numeric blocks
+    cleaned = re.sub(r"\b\d+(?:[.,]\d+)?\s*/\s*\d+(?:[.,]\d+)?\b", "\n", raw)
+    cleaned = re.sub(r"\b\d+(?:[.,]\d+)?%", "\n", cleaned)
+    # Split on level markers ('Lv.80', 'Lv 80', '等級80'), newlines, pipes, bullets, or wide gaps
+    cleaned = re.sub(r"(?:lv\.?|level|等級)\s*\d+", "\n", cleaned, flags=re.IGNORECASE)
+    parts = re.split(r"[\r\n|｜/／•·]+|\s{2,}", cleaned)
 
-
-def compute_crop_quality(bgr: np.ndarray) -> dict[str, float]:
-    """Compute resolution-normalized sharpness (Laplacian var), saturation, and brightness on a 96x96 patch."""
-    if bgr is None or bgr.size == 0:
-        return {"sharpness": 0.0, "sat": 0.0, "val": 0.0}
-    interp = cv2.INTER_AREA if (bgr.shape[1] > 96 or bgr.shape[0] > 96) else cv2.INTER_CUBIC
-    r96 = cv2.resize(bgr, (96, 96), interpolation=interp)
-    gray = cv2.cvtColor(r96, cv2.COLOR_BGR2GRAY)
-    hsv = cv2.cvtColor(r96, cv2.COLOR_BGR2HSV)
-    return {
-        "sharpness": float(cv2.Laplacian(gray, cv2.CV_64F).var()),
-        "sat": float(hsv[:, :, 1].mean()),
-        "val": float(hsv[:, :, 2].mean()),
-    }
-
-
-def is_clean_portrait_for_auto_learn(bgr: np.ndarray) -> bool:
-    """Filter out character-switch motion blur, grayscale CD states, and dimmed menu overlays."""
-    if not is_informative_crop(bgr):
-        return False
-    q = compute_crop_quality(bgr)
-    return (
-        q["sharpness"] >= MIN_PORTRAIT_SHARPNESS
-        and q["val"] >= MIN_PORTRAIT_BRIGHTNESS
-        and q["sat"] >= MIN_PORTRAIT_SATURATION
-    )
+    names: list[str] = []
+    seen_low: set[str] = set()
+    for part in parts:
+        seg = re.sub(r"^[\s\-_:：,，.。()（）\[\]【】!！?？~～0-9]+", "", part)
+        seg = re.sub(r"[\s\-_:：,，.。()（）\[\]【】!！?？~～0-9]+$", "", seg)
+        seg = re.sub(r"\s+", " ", seg).strip()
+        if not seg:
+            continue
+        # Require at least 2 CJK/Latin letters (filters out lone digits/noise like '80' or 'Lv')
+        letters_only = re.sub(r"[^a-zA-Z\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+", "", seg)
+        if len(letters_only) < 2 or letters_only.lower() in ("lv", "hp", "mp", "boss"):
+            continue
+        key = seg.lower()
+        if key not in seen_low:
+            seen_low.add(key)
+            names.append(seg[:40])
+        if len(names) >= 4:
+            break
+    return names
 
 
 def has_meaningful_boss_text(ocr_text: str) -> bool:
-    """Require at least 2 CJK/alphanumeric characters in BOSS ROI OCR to avoid scanning empty sky/scenery."""
-    cleaned = re.sub(r"[\s\-_|:：,，.。/\\()（）\[\]【】!！?？~～·•]+", "", str(ocr_text or ""))
-    return len(cleaned) >= 2
+    """Require at least 1 valid Boss name token in BOSS ROI OCR to avoid scanning empty sky/scenery."""
+    return len(parse_boss_names_from_ocr(ocr_text)) >= 1
 
 
 def has_boss_hp_bar_visual(bgr: np.ndarray) -> bool:
-    """Lightweight horizontal-bar heuristic: Boss HP bars exhibit strong horizontal edge/fill continuity."""
+    """Horizontal-bar heuristic tuned for single & multi-boss (1..4) HUD bars, including low-HP (~10%) states."""
     if bgr is None or bgr.size == 0:
         return False
     h, w = bgr.shape[:2]
     if w < 40 or h < 12:
         return False
-    resized = cv2.resize(bgr, (160, 40), interpolation=cv2.INTER_AREA)
+    resized = cv2.resize(bgr, (200, 48), interpolation=cv2.INTER_AREA)
     gray = cv2.cvtColor(resized, cv2.COLOR_BGR2GRAY).astype(np.float32)
     gy = np.abs(cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3))
-    # A crisp horizontal HUD bar produces rows with strong continuous horizontal edges spanning >= 35% width
-    strong_rows = np.mean(gy >= 35.0, axis=1)
-    if float(np.max(strong_rows)) < 0.35:
+    # Crisp horizontal HUD bar(s) produce rows with continuous horizontal edges spanning >= 28% width
+    strong_rows = np.mean(gy >= 30.0, axis=1)
+    if float(np.max(strong_rows)) < 0.28:
         return False
-    # Also check for a saturated or high-contrast bar band (red/purple/gold/white HP fill)
+    # Check saturated HP fill (red/orange/purple/gold) OR dark empty HP bar track (low-HP boss!)
     hsv = cv2.cvtColor(resized, cv2.COLOR_BGR2HSV)
-    bar_band = (hsv[:, :, 1] >= 90) & (hsv[:, :, 2] >= 80)
+    bar_band = (hsv[:, :, 1] >= 80) & (hsv[:, :, 2] >= 75)
+    dark_track = hsv[:, :, 2] <= 75
     max_row_sat = float(np.max(np.mean(bar_band, axis=1)))
-    return max_row_sat >= 0.25
-
-
-def _encode_bgr_jpeg_b64(bgr: np.ndarray, *, max_w: int, max_h: int, quality: int = 86) -> str:
-    h, w = bgr.shape[:2]
-    scale = min(1.0, max_w / max(1, w), max_h / max(1, h))
-    resized = (
-        cv2.resize(bgr, (max(16, int(round(w * scale))), max(16, int(round(h * scale)))), interpolation=cv2.INTER_AREA)
-        if scale < 0.999
-        else bgr
-    )
-    ok, buf = cv2.imencode(".jpg", resized, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
-    if not ok:
-        return ""
-    return base64.b64encode(buf.tobytes()).decode("ascii")
-
-
-def _build_portrait_masks() -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Precompute upper-center elliptical foreground masks (96x96, 64x64, 224x224 & 16x16 patches).
-
-    Shifted slightly upward (cy ~0.44) to lock tightly onto the character's face & hair while excluding
-    outer 3D background corners, bottom HP arcs, and bottom-right element icons!
-    """
-    yy96, xx96 = np.mgrid[0:96, 0:96].astype(np.float32)
-    ell96 = ((xx96 - 46.0) / 33.0) ** 2 + ((yy96 - 42.0) / 35.0) ** 2
-    bin_mask96 = (ell96 <= 1.0).astype(np.uint8) * 255
-    gauss96 = np.exp(-0.5 * (ell96 / 0.55)).astype(np.float32)
-    gauss96[ell96 > 1.0] = 0.0
-    cell_w36 = gauss96.reshape(6, 16, 6, 16).mean(axis=(1, 3)).ravel().astype(np.float32)
-    gauss64 = cv2.resize(gauss96, (64, 64), interpolation=cv2.INTER_AREA).astype(np.float32)
-    gauss64[gauss64 < 0.05] = 0.0
-
-    # Pre-mask alpha for DINOv2 224x224 input (blends outer 3D background into neutral ImageNet mean BEFORE ViT!)
-    yy224, xx224 = np.mgrid[0:224, 0:224].astype(np.float32)
-    ell224 = ((xx224 - 108.0) / 76.0) ** 2 + ((yy224 - 98.0) / 80.0) ** 2
-    alpha224 = np.clip(1.0 - (ell224 - 0.75) / 0.30, 0.0, 1.0).astype(np.float32)[:, :, None]
-
-    # Spatial patch pooling weights for DINOv2 16x16 patch token grid
-    yy16, xx16 = np.mgrid[0:16, 0:16].astype(np.float32)
-    ell16 = ((xx16 - 7.3) / 5.4) ** 2 + ((yy16 - 6.8) / 5.7) ** 2
-    pw16 = np.exp(-0.5 * (ell16 / 0.60)).astype(np.float32)
-    pw16[ell16 > 1.0] = 0.0
-    pw16 /= float(pw16.sum()) + 1e-6
-
-    return bin_mask96, gauss96, cell_w36, gauss64, alpha224, pw16
-
-
-(
-    _PORTRAIT_BIN_MASK_96,
-    _PORTRAIT_GAUSS_96,
-    _PORTRAIT_CELL_W_36,
-    _PORTRAIT_GAUSS_64,
-    _DINO_ALPHA_224,
-    _DINO_PATCH_W_16,
-) = _build_portrait_masks()
-
-_IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
-_IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
-_IMAGENET_BG_RGB = (_IMAGENET_MEAN * 255.0).astype(np.float32)
-
-
-class DinoV2OnnxEmbedder:
-    """Thread-safe local DINOv2-small neural vision embedder via OpenCV DNN (0 extra pip packages, 0 VRAM)."""
-
-    def __init__(self, model_path: Path) -> None:
-        self.model_path = model_path
-        self._lock = threading.Lock()
-        self._net: Any = None
-        self.ready: bool = False
-        self.backend_name: str = "cv_elliptical"
-        self._try_load()
-
-    def _try_load(self) -> None:
-        if not self.model_path.exists() or self.model_path.stat().st_size < 1_000_000:
-            return
-        try:
-            # OpenCV C++ ONNX reader cannot open non-ASCII Windows paths (e.g. OneDrive\文件);
-            # cache an ASCII copy in %TEMP% once when needed.
-            load_path = self.model_path
-            try:
-                str(load_path).encode("ascii")
-            except UnicodeEncodeError:
-                ascii_cache = Path(tempfile.gettempdir()) / f"gemini_pet_{self.model_path.name}"
-                if not ascii_cache.exists() or ascii_cache.stat().st_size != self.model_path.stat().st_size:
-                    shutil.copyfile(self.model_path, ascii_cache)
-                load_path = ascii_cache
-            net = cv2.dnn.readNetFromONNX(str(load_path))
-            # Quick warmup pass to validate opset compatibility
-            dummy = np.zeros((1, 3, 224, 224), dtype=np.float32)
-            net.setInput(dummy)
-            out = net.forward()
-            if out is None or out.ndim != 3 or out.shape[1] < 257:
-                raise RuntimeError(f"Unexpected DINOv2 output shape: {getattr(out, 'shape', None)}")
-            self._net = net
-            self.ready = True
-            self.backend_name = "dinov2_small+cv_elliptical"
-            logger.info("Loaded local DINOv2-small ONNX embedder (%s)", self.model_path.name)
-        except Exception as exc:
-            logger.warning("DINOv2-small ONNX unavailable (falling back to OpenCV elliptical): %s", exc)
-            self._net = None
-            self.ready = False
-            self.backend_name = "cv_elliptical"
-
-    def embed(self, bgr: np.ndarray, *, trim_border: bool = True) -> np.ndarray | None:
-        if not self.ready or self._net is None or bgr is None or bgr.size == 0:
-            return None
-        h, w = bgr.shape[:2]
-        if w < 8 or h < 8:
-            return None
-        patch = bgr
-        if trim_border and w >= 24 and h >= 24:
-            mx = max(1, int(round(w * 0.04)))
-            my = max(1, int(round(h * 0.04)))
-            inner = bgr[my : h - my, mx : w - mx]
-            if inner.size > 0 and inner.shape[0] >= 8 and inner.shape[1] >= 8:
-                patch = inner
-        rgb = cv2.cvtColor(cv2.resize(patch, (224, 224), interpolation=cv2.INTER_CUBIC), cv2.COLOR_BGR2RGB).astype(np.float32)
-        # Blend outer 3D background smoothly into neutral ImageNet mean BEFORE ViT self-attention!
-        masked_rgb = rgb * _DINO_ALPHA_224 + _IMAGENET_BG_RGB * (1.0 - _DINO_ALPHA_224)
-        arr = (masked_rgb / 255.0 - _IMAGENET_MEAN) / _IMAGENET_STD
-        blob = np.transpose(arr, (2, 0, 1))[None, ...].astype(np.float32)
-        with self._lock:
-            self._net.setInput(blob)
-            out = self._net.forward()
-        cls_tok = out[0, 0, :].astype(np.float32)
-        cls_tok /= float(np.linalg.norm(cls_tok)) + 1e-6
-        patches = out[0, 1:257, :].reshape(16, 16, -1).astype(np.float32)
-        fg_tok = (patches * _DINO_PATCH_W_16[:, :, None]).sum(axis=(0, 1))
-        fg_tok /= float(np.linalg.norm(fg_tok)) + 1e-6
-        emb = np.concatenate([cls_tok * 0.5, fg_tok * 0.866]).astype(np.float32)
-        emb /= float(np.linalg.norm(emb)) + 1e-6
-        return emb
-
-
-def extract_visual_features(
-    bgr: np.ndarray,
-    *,
-    trim_border: bool = True,
-    neural_embedder: DinoV2OnnxEmbedder | None = None,
-) -> dict[str, np.ndarray] | None:
-    """Fast (<0.6ms), zero-dependency OpenCV+NumPy visual descriptor with Elliptical Foreground Masking.
-
-    All 4 complementary signals apply an elliptical Gaussian foreground mask centered on the character's
-    face/hair core so transparent 3D game backgrounds at the top/sides/corners contribute ZERO drift:
-    1. Foreground-weighted 6x6 Spatial CIELAB mean+std vector
-    2. Elliptical-masked 18x8 2D HSV histogram
-    3. Foreground-weighted 6x6x8 Spatial gradient-orientation histogram (HOG)
-    4. Foreground-weighted 64x64 Normalized Cross-Correlation patch (Weighted NCC)
-    """
-    if bgr is None or bgr.size == 0:
-        return None
-    h, w = bgr.shape[:2]
-    if w < 8 or h < 8:
-        return None
-
-    patch = bgr
-    if trim_border and w >= 24 and h >= 24:
-        mx = max(1, int(round(w * 0.04)))
-        my = max(1, int(round(h * 0.04)))
-        inner = bgr[my : h - my, mx : w - mx]
-        if inner.size > 0 and inner.shape[0] >= 8 and inner.shape[1] >= 8:
-            patch = inner
-
-    interp = cv2.INTER_AREA if (patch.shape[1] > 96 or patch.shape[0] > 96) else cv2.INTER_CUBIC
-    img96 = cv2.resize(patch, (96, 96), interpolation=interp)
-
-    # 1. Foreground-weighted Spatial CIELAB 6x6 grid (zeroes out outer 3D background corners & top strip)
-    lab = cv2.cvtColor(img96, cv2.COLOR_BGR2LAB).astype(np.float32)
-    w_sum96 = float(_PORTRAIT_GAUSS_96.sum()) + 1e-6
-    fg_l_mean = float((lab[:, :, 0] * _PORTRAIT_GAUSS_96).sum() / w_sum96)
-    lab[:, :, 0] = (lab[:, :, 0] - fg_l_mean) * 0.65
-    lab[:, :, 1] = lab[:, :, 1] - 128.0
-    lab[:, :, 2] = lab[:, :, 2] - 128.0
-    cells = lab.reshape(6, 16, 6, 16, 3).transpose(0, 2, 1, 3, 4).reshape(36, 256, 3)
-    w_cells = _PORTRAIT_GAUSS_96.reshape(6, 16, 6, 16).transpose(0, 2, 1, 3).reshape(36, 256, 1)
-    w_cell_sums = np.maximum(w_cells.sum(axis=1), 1e-5)  # (36, 1)
-    c_mean = (cells * w_cells).sum(axis=1) / w_cell_sums  # (36, 3)
-    c_var = (((cells - c_mean[:, None, :]) ** 2) * w_cells).sum(axis=1) / w_cell_sums
-    c_std = np.sqrt(np.maximum(c_var, 0.0))
-    c_std[:, 0] *= 0.65
-    # Scale each cell by its foreground mask weight so corner/outer background cells have zero impact
-    cw_col = _PORTRAIT_CELL_W_36[:, None]
-    c_mean *= cw_col
-    c_std *= cw_col
-    lab_vec = np.concatenate([c_mean.ravel(), c_std.ravel()]).astype(np.float32)
-    lab_norm = float(np.linalg.norm(lab_vec))
-    if lab_norm > 1e-6:
-        lab_vec /= lab_norm
-
-    # 2. Elliptical-masked 2D HSV histogram (only pixels inside foreground ellipse count!)
-    hsv = cv2.cvtColor(img96, cv2.COLOR_BGR2HSV)
-    fg_sat_mask = _PORTRAIT_BIN_MASK_96 > 0
-    mean_sat = float(hsv[:, :, 1][fg_sat_mask].mean()) if np.any(fg_sat_mask) else float(hsv[:, :, 1].mean())
-    bright_ok = (hsv[:, :, 2] >= 25).astype(np.uint8) * 255
-    hsv_mask = cv2.bitwise_and(_PORTRAIT_BIN_MASK_96, bright_ok)
-    if int(np.count_nonzero(hsv_mask)) < 64:
-        hsv_mask = _PORTRAIT_BIN_MASK_96
-    hsv_hist = cv2.calcHist([hsv], [0, 1], hsv_mask, [18, 8], [0, 180, 0, 256]).astype(np.float32)
-    hsv_hist = cv2.GaussianBlur(hsv_hist, (3, 3), 0.6)
-    cv2.normalize(hsv_hist, hsv_hist, alpha=1.0, norm_type=cv2.NORM_L1)
-
-    # 3. Foreground-weighted 6x6x8 spatial gradient orientation histogram (3D background edges zeroed out!)
-    gray96 = cv2.cvtColor(img96, cv2.COLOR_BGR2GRAY).astype(np.float32)
-    gx = cv2.Sobel(gray96, cv2.CV_32F, 1, 0, ksize=3)
-    gy = cv2.Sobel(gray96, cv2.CV_32F, 0, 1, ksize=3)
-    mag, ang = cv2.cartToPolar(gx, gy, angleInDegrees=True)
-    mag_w = mag * _PORTRAIT_GAUSS_96
-    bins = (np.floor((ang % 180.0) / 22.5).astype(np.int32)) % 8
-    hog_cells = np.zeros((6, 6, 8), dtype=np.float32)
-    for r in range(6):
-        r0, r1 = r * 16, (r + 1) * 16
-        for c in range(6):
-            c0, c1 = c * 16, (c + 1) * 16
-            b_cell = bins[r0:r1, c0:c1].ravel()
-            m_cell = mag_w[r0:r1, c0:c1].ravel()
-            hog_cells[r, c] = np.bincount(b_cell, weights=m_cell, minlength=8)
-    hog_vec = hog_cells.ravel()
-    hog_norm = float(np.linalg.norm(hog_vec))
-    if hog_norm > 1e-6:
-        hog_vec /= hog_norm
-
-    # 4. Foreground-weighted zero-mean unit-norm 64x64 grayscale patch (Weighted NCC)
-    gray64 = cv2.resize(gray96, (64, 64), interpolation=cv2.INTER_AREA).ravel()
-    w64 = _PORTRAIT_GAUSS_64.ravel()
-    w64_sum = float(w64.sum()) + 1e-6
-    g_mean = float((gray64 * w64).sum() / w64_sum)
-    gray64_w = (gray64 - g_mean) * np.sqrt(w64)
-    g_norm = float(np.linalg.norm(gray64_w))
-    if g_norm > 1e-6:
-        gray64_w /= g_norm
-
-    result: dict[str, np.ndarray] = {
-        "lab": lab_vec,
-        "hsv": hsv_hist,
-        "hog": hog_vec,
-        "gray": gray64_w,
-        "sat": np.array([mean_sat], dtype=np.float32),
-    }
-    if neural_embedder is not None and neural_embedder.ready:
-        dino_emb = neural_embedder.embed(bgr, trim_border=trim_border)
-        if dino_emb is not None:
-            result["dino"] = dino_emb
-    return result
-
-
-def compare_visual_features(f1: dict[str, np.ndarray], f2: dict[str, np.ndarray]) -> float:
-    """Compute fused visual similarity in [0.0, 1.0]: DINOv2-small neural embedding + Elliptical OpenCV."""
-    s_lab = max(0.0, min(1.0, float(np.dot(f1["lab"], f2["lab"]))))
-    raw_hsv = float(cv2.compareHist(f1["hsv"], f2["hsv"], cv2.HISTCMP_CORREL))
-    s_hsv = max(0.0, min(1.0, raw_hsv)) if np.isfinite(raw_hsv) else 0.0
-    s_hog = max(0.0, min(1.0, float(np.dot(f1["hog"], f2["hog"]))))
-    s_ncc = max(0.0, min(1.0, float(np.dot(f1["gray"], f2["gray"]))))
-
-    base_cv = 0.34 * s_lab + 0.21 * s_hsv + 0.27 * s_hog + 0.18 * s_ncc
-
-    # Grayscale / CD-dimmed structural fallback on CV branch
-    sat1 = float(f1["sat"][0]) if "sat" in f1 else 80.0
-    sat2 = float(f2["sat"][0]) if "sat" in f2 else 80.0
-    if s_hog >= 0.89 and s_ncc >= 0.55 and (min(sat1, sat2) < 42.0 or abs(sat1 - sat2) >= 35.0):
-        cv_score = max(base_cv, 0.45 * s_hog + 0.35 * s_ncc + 0.15 * s_lab + 0.05 * s_hsv)
-    else:
-        cv_score = base_cv
-
-    if "dino" in f1 and "dino" in f2:
-        raw_dino = float(np.dot(f1["dino"], f2["dino"]))
-        # Calibrate DINOv2 cosine [0.55..1.0] -> [0.0..1.0] to align cleanly with OpenCV similarity scale
-        s_dino = max(0.0, min(1.0, (raw_dino - 0.55) / 0.45))
-        score = 0.55 * s_dino + 0.45 * cv_score
-    else:
-        score = cv_score
-    return round(max(0.0, min(1.0, score)), 4)
+    max_row_dark = float(np.max(np.mean(dark_track, axis=1)))
+    return max_row_sat >= 0.08 and (max_row_sat >= 0.15 or max_row_dark >= 0.25)
 
 
 class GameAtlasStore:
@@ -660,7 +416,7 @@ class GameAtlasStore:
     Stored under Documents\\GeminiPetWorkspace\\game_atlas\\ with automatic mtime hot-reload.
     """
 
-    def __init__(self, workspace_dir: Path) -> None:
+    def __init__(self, workspace_dir: Path, *, neural_embedder: DinoV2OnnxEmbedder | None = None) -> None:
         self.workspace_dir = workspace_dir
         self.atlas_root = workspace_dir / "game_atlas"
         self.profiles_path = self.atlas_root / "profiles.json"
@@ -669,11 +425,16 @@ class GameAtlasStore:
         self._profiles_cache: list[dict[str, Any]] = get_default_game_profiles()
         self._entities_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
         self._feat_cache: dict[str, tuple[float, dict[str, np.ndarray]]] = {}
-        self.neural_embedder = DinoV2OnnxEmbedder(workspace_dir / "models" / "dinov2_small.onnx")
+        self.neural_embedder = (
+            neural_embedder
+            if neural_embedder is not None
+            else DinoV2OnnxEmbedder(workspace_dir / "models" / "dinov2_small.onnx")
+        )
         # Automation queues & safeguards (Auto-ROI + Auto-Discovery + 1A/2A Auto-Enroll)
         self._pending_jobs: deque[dict[str, Any]] = deque(maxlen=12)
         self._inflight_jobs: dict[str, dict[str, Any]] = {}
         self._seen_unknowns: dict[str, deque[dict[str, np.ndarray]]] = {}
+        self._seen_boss_texts: dict[str, set[str]] = {}
         self._slot_stability: dict[tuple[str, str], dict[str, Any]] = {}
         self._last_auto_cal_at: dict[str, float] = {}
         self._last_auto_id_at: dict[str, float] = {}
@@ -935,7 +696,8 @@ class GameAtlasStore:
 
                 if should_save_crop:
                     ch, cw = crop_bgr.shape[:2]
-                    scale = min(1.0, 256.0 / max(1, cw, ch))
+                    max_dim = 640.0 if (cw >= ch * 2.5) else 256.0
+                    scale = min(1.0, max_dim / max(1, cw, ch))
                     save_img = (
                         cv2.resize(crop_bgr, (max(16, int(round(cw * scale))), max(16, int(round(ch * scale)))), interpolation=cv2.INTER_AREA)
                         if scale < 0.999
@@ -967,40 +729,49 @@ class GameAtlasStore:
 
     def delete_entity(self, game_id: str, entity_id: str, image_name: str = "") -> bool:
         gid = _slugify_game_id(game_id)
-        entities = self.load_entities(gid, force=True)
-        imgs_dir = self._images_dir(gid)
-        changed = False
-        new_entities: list[dict[str, Any]] = []
-        for ent in entities:
-            if ent["id"] != entity_id:
-                new_entities.append(ent)
-                continue
-            if image_name:
-                target_img = Path(image_name).name
-                kept_imgs = [im for im in ent.get("images", []) if im != target_img]
-                if len(kept_imgs) != len(ent.get("images", [])):
+        with self._lock:
+            entities = self.load_entities(gid, force=True)
+            imgs_dir = self._images_dir(gid)
+            changed = False
+            deleted_full = False
+            new_entities: list[dict[str, Any]] = []
+            for ent in entities:
+                if ent["id"] != entity_id:
+                    new_entities.append(ent)
+                    continue
+                if image_name:
+                    target_img = Path(image_name).name
+                    kept_imgs = [im for im in ent.get("images", []) if im != target_img]
+                    if len(kept_imgs) != len(ent.get("images", [])):
+                        changed = True
+                        ent = {**ent, "images": kept_imgs}
+                        try:
+                            p = imgs_dir / target_img
+                            if p.exists():
+                                p.unlink()
+                        except OSError:
+                            pass
+                    new_entities.append(ent)
+                else:
                     changed = True
-                    ent = {**ent, "images": kept_imgs}
-                    try:
-                        p = imgs_dir / target_img
-                        if p.exists():
-                            p.unlink()
-                    except OSError:
-                        pass
-                new_entities.append(ent)
-            else:
-                changed = True
-                for im in ent.get("images", []):
-                    try:
-                        p = imgs_dir / Path(im).name
-                        if p.exists():
-                            p.unlink()
-                    except OSError:
-                        pass
-        if changed:
-            with self._lock:
+                    deleted_full = True
+                    for im in ent.get("images", []):
+                        try:
+                            p = imgs_dir / Path(im).name
+                            if p.exists():
+                                p.unlink()
+                        except OSError:
+                            pass
+            if changed:
                 self._write_entities(gid, new_entities)
-        return changed
+                if deleted_full:
+                    # Reset session dedupe caches so manually deleted entities (e.g. re-testing Boss auto-learn)
+                    # can be re-learned immediately without restarting the Sidecar!
+                    self._seen_unknowns.pop(gid, None)
+                    self._seen_boss_texts.pop(gid, None)
+                    for key in [k for k in self._slot_stability if k[0] == gid]:
+                        self._slot_stability.pop(key, None)
+            return changed
 
     def get_image_bytes(self, game_id: str, filename: str) -> bytes | None:
         gid = _slugify_game_id(game_id)
@@ -1169,7 +940,9 @@ class GameAtlasStore:
         gid = profile["id"]
         if not profile.get("auto_learn", True):
             return None
-        if slot in ("ACTIVE_CHAR", "SQUAD_1", "SQUAD_2", "SQUAD_3", "SQUAD_4"):
+        is_portrait_slot = slot in PORTRAIT_SLOT_NAMES
+        is_boss_slot = slot in BOSS_SLOT_NAMES
+        if is_portrait_slot:
             if not is_clean_portrait_for_auto_learn(crop_bgr):
                 return None
         elif not is_informative_crop(crop_bgr):
@@ -1178,6 +951,9 @@ class GameAtlasStore:
         if feats is None:
             return None
 
+        boss_names = parse_boss_names_from_ocr(ocr_hint) if is_boss_slot else []
+        boss_text_key = "|".join(sorted(n.lower() for n in boss_names)) if boss_names else ""
+
         now = time.time()
         with self._lock:
             if not bypass_throttle and (now - self._last_auto_id_at.get(gid, 0.0)) < 3.0:
@@ -1185,12 +961,20 @@ class GameAtlasStore:
             cap = int(profile.get("daily_cloud_cap", 150))
             if cap > 0 and self._get_daily_count(gid) >= cap:
                 return None
-            if self._is_seen_unknown(gid, feats):
+            if is_boss_slot and boss_text_key:
+                # Dedupe Bosses by parsed OCR names rather than red HP bar color so different Bosses never collide!
+                seen_texts = self._seen_boss_texts.get(gid)
+                if seen_texts and boss_text_key in seen_texts:
+                    return None
+            elif self._is_seen_unknown(gid, feats):
                 return None
             if len(self._pending_jobs) >= 10:
                 return None
 
-            crop_b64 = _encode_bgr_jpeg_b64(crop_bgr, max_w=256, max_h=256, quality=90)
+            if is_boss_slot:
+                crop_b64 = _encode_bgr_jpeg_b64(crop_bgr, max_w=720, max_h=260, quality=92)
+            else:
+                crop_b64 = _encode_bgr_jpeg_b64(crop_bgr, max_w=256, max_h=256, quality=90)
             ctx_b64 = _encode_bgr_jpeg_b64(raw_bgr, max_w=960, max_h=540, quality=78)
             if not crop_b64:
                 return None
@@ -1205,12 +989,15 @@ class GameAtlasStore:
                 "slot": slot,
                 "crop_base64": crop_b64,
                 "context_base64": ctx_b64,
-                "ocr_hint": ocr_hint[:120],
-                "existing_names": existing_names[:30],
+                "ocr_hint": ocr_hint[:200],
+                "existing_names": existing_names[:40],
                 "_crop_bgr": crop_bgr.copy(),
                 "_feats": feats,
             }
-            self._remember_unknown(gid, feats)
+            if is_boss_slot and boss_text_key:
+                self._seen_boss_texts.setdefault(gid, set()).add(boss_text_key)
+            else:
+                self._remember_unknown(gid, feats)
             self._pending_jobs.append(job_payload)
             self._last_auto_id_at[gid] = now
             self._bump_daily_count(gid)
@@ -1221,7 +1008,7 @@ class GameAtlasStore:
                 "type": "auto_identify",
                 "status": "queued",
                 "slot": slot,
-                "detail": f"偵測到 [{slot}] 未知角色／物件，排入雲端聯網辨識...",
+                "detail": f"偵測到 [{slot}] 未知{'Boss' if is_boss_slot else '角色／物件'}{('（' + ' / '.join(boss_names) + '）') if boss_names else ''}，排入雲端聯網辨識...",
             }
         )
         return {"job_id": job_id, "type": "auto_identify", "game_id": gid, "slot": slot}
@@ -1304,7 +1091,11 @@ class GameAtlasStore:
             if crop is None:
                 slot_match_cache[slot] = (None, None)
                 continue
-            cats = ("character",) if slot in ("ACTIVE_CHAR", "SQUAD_1", "SQUAD_2", "SQUAD_3", "SQUAD_4") else None
+            if slot in BOSS_SLOT_NAMES:
+                # BOSS slots are evaluated via HP-bar check + Multi-Boss OCR (never skip at loose 0.68 bar similarity!)
+                slot_match_cache[slot] = (crop, None)
+                continue
+            cats = ("character",) if slot in PORTRAIT_SLOT_NAMES else None
             m = self.match_crop(gid, crop, threshold=threshold, categories=cats)
             slot_match_cache[slot] = (crop, m)
             if slot in squad_slots and m.get("matched"):
@@ -1327,7 +1118,8 @@ class GameAtlasStore:
                 self._clear_slot_stability(gid, slot)
                 continue
 
-            is_portrait_slot = slot in ("ACTIVE_CHAR", "SQUAD_1", "SQUAD_2", "SQUAD_3", "SQUAD_4")
+            is_portrait_slot = slot in PORTRAIT_SLOT_NAMES
+            is_boss_slot = slot in BOSS_SLOT_NAMES
             if is_portrait_slot:
                 if not is_clean_portrait_for_auto_learn(crop):
                     self._clear_slot_stability(gid, slot)
@@ -1337,31 +1129,65 @@ class GameAtlasStore:
                 continue
 
             ocr_hint = ""
-            # BOSS slot gate: prevent burning cloud quota on moving sky/buildings when no Boss bar is on screen!
-            if slot == "BOSS":
+            boss_ocr_confirmed = False
+            # BOSS slot gate: handle 1..4 Bosses per fight & never drop Bosses just because WinRT OCR missed stylized italic text!
+            if is_boss_slot:
                 if not has_boss_hp_bar_visual(crop):
                     self._clear_slot_stability(gid, slot)
                     continue
                 if ocr_worker is not None:
                     try:
-                        b_ocr, _ = ocr_worker.read_wow_rois(raw_bgr, {"BOSS": rois[slot]})
-                        ocr_hint = redact_sensitive_text(str(b_ocr.get("BOSS") or "")).strip()[:120]
+                        b_ocr, _ = ocr_worker.read_rois(raw_bgr, {slot: rois[slot]})
+                        ocr_hint = redact_sensitive_text(str(b_ocr.get(slot) or "")).strip()[:200]
                     except Exception:
                         ocr_hint = ""
-                    if not has_meaningful_boss_text(ocr_hint):
+                parsed_bosses = parse_boss_names_from_ocr(ocr_hint)
+                if parsed_bosses:
+                    unknown_bosses = [nm for nm in parsed_bosses if self.resolve_entity_by_text(gid, nm) is None]
+                    if not unknown_bosses:
                         self._clear_slot_stability(gid, slot)
                         continue
-                    if self.resolve_entity_by_text(gid, ocr_hint) is not None:
+                    ocr_hint = " / ".join(parsed_bosses)
+                    boss_ocr_confirmed = True
+                else:
+                    # OCR unreadable (e.g. stylized italic CJK like '囿巢鳥') -> only skip if strict visual Boss match (>=0.85) hits!
+                    strict_m = self.match_crop(
+                        gid,
+                        crop,
+                        threshold=max(threshold + 0.16, 0.85),
+                        categories=("boss", "enemy"),
+                    )
+                    if strict_m.get("matched"):
                         self._clear_slot_stability(gid, slot)
                         continue
 
             if require_stability:
-                feats = extract_visual_features(crop, trim_border=True, neural_embedder=self.neural_embedder)
-                if feats is None:
-                    continue
-                req_hits = portrait_req_hits if is_portrait_slot else 2
-                if not self._check_slot_temporal_stability(gid, slot, feats, required_hits=req_hits):
-                    continue
+                if is_boss_slot and boss_ocr_confirmed:
+                    # Visual HP bar + WinRT OCR already confirmed an unknown Boss name -> queue immediately!
+                    pass
+                elif is_boss_slot:
+                    # Boss HP bar shrinks during combat so pixel NCC drops; just require 2 consecutive visual-bar scans (~4s)
+                    now_s = time.time()
+                    key = (gid, slot)
+                    with self._lock:
+                        prev_b = self._slot_stability.get(key)
+                        if prev_b is not None and (now_s - float(prev_b.get("ts", 0.0))) <= 16.0:
+                            hits = int(prev_b.get("hits", 1)) + 1
+                            if hits >= 2:
+                                self._slot_stability.pop(key, None)
+                            else:
+                                self._slot_stability[key] = {"ts": now_s, "hits": hits}
+                                continue
+                        else:
+                            self._slot_stability[key] = {"ts": now_s, "hits": 1}
+                            continue
+                else:
+                    feats = extract_visual_features(crop, trim_border=True, neural_embedder=self.neural_embedder)
+                    if feats is None:
+                        continue
+                    req_hits = portrait_req_hits if is_portrait_slot else 2
+                    if not self._check_slot_temporal_stability(gid, slot, feats, required_hits=req_hits):
+                        continue
 
             queued = self._maybe_enqueue_auto_identify(
                 profile,
@@ -1448,127 +1274,162 @@ class GameAtlasStore:
             return {"ok": True, "action": "no_rois_found", "added_rois": 0}
 
         if jtype == "auto_identify":
-            name = redact_sensitive_text(str(result.get("name") or "")).strip()[:60]
-            try:
-                conf = float(result.get("confidence") or 0.0)
-            except (TypeError, ValueError):
-                conf = 0.0
-            category = str(result.get("category") or "character").strip().lower()
-            if category not in ENTITY_CATEGORIES:
-                category = "character"
-            aliases = result.get("aliases") if isinstance(result.get("aliases"), list) else []
-            lore = redact_sensitive_text(str(result.get("lore") or "")).strip()[:240]
-            tags = result.get("tags") if isinstance(result.get("tags"), list) else []
-            reason = redact_sensitive_text(str(result.get("reason") or "")).strip()[:140]
             crop_bgr = job.get("_crop_bgr")
             slot = str(job.get("slot") or "")
-
-            if not name or conf < 0.40:
-                self._record_auto_event(
-                    {
-                        "game_id": gid,
-                        "type": "auto_identify",
-                        "status": "ignored",
-                        "slot": slot,
-                        "detail": f"[{slot}] 非有效角色／信心過低（{int(round(conf * 100))}%），已略過",
-                    }
-                )
-                return {"ok": True, "action": "ignored", "confidence": conf}
-
-            # Slot-category guard: prevent BOSS slot from mis-enrolling playable party characters or vice versa
-            if slot == "BOSS" and category == "character":
-                self._record_auto_event(
-                    {
-                        "game_id": gid,
-                        "type": "auto_identify",
-                        "status": "ignored",
-                        "slot": slot,
-                        "detail": f"[BOSS] 略過誤判為玩家角色「{name}」的結果",
-                    }
-                )
-                return {"ok": True, "action": "ignored_category_mismatch", "confidence": conf}
-            if slot in ("ACTIVE_CHAR", "SQUAD_1", "SQUAD_2", "SQUAD_3", "SQUAD_4") and category in ("location", "ui"):
-                self._record_auto_event(
-                    {
-                        "game_id": gid,
-                        "type": "auto_identify",
-                        "status": "ignored",
-                        "slot": slot,
-                        "detail": f"[{slot}] 略過非角色介面／場景結果（{name}）",
-                    }
-                )
-                return {"ok": True, "action": "ignored_category_mismatch", "confidence": conf}
-
+            raw_list = result.get("entities")
+            items_to_process: list[dict[str, Any]] = (
+                [it for it in raw_list[:4] if isinstance(it, dict)]
+                if isinstance(raw_list, list) and len(raw_list) > 0
+                else [result]
+            )
             enroll_th = float(prof.get("auto_enroll_threshold", 0.85))
-            if conf >= enroll_th:
-                saved_ent = self.upsert_entity(
-                    game_id=gid,
-                    name=name,
-                    category=category,
-                    aliases=aliases,
-                    lore=lore,
-                    tags=tags,
-                    crop_bgr=crop_bgr,
-                    auto_learned=True,
-                )
-                self._record_auto_event(
-                    {
+            enrolled_entities: list[dict[str, Any]] = []
+            pending_candidates: list[dict[str, Any]] = []
+            seen_item_names: set[str] = set()
+            best_conf = 0.0
+            last_ignored_action = "ignored"
+
+            for item in items_to_process:
+                name = redact_sensitive_text(str(item.get("name") or "")).strip()[:60]
+                try:
+                    conf = float(item.get("confidence") or 0.0)
+                except (TypeError, ValueError):
+                    conf = 0.0
+                best_conf = max(best_conf, conf)
+                category = str(item.get("category") or ("boss" if slot in BOSS_SLOT_NAMES else "character")).strip().lower()
+                if category not in ENTITY_CATEGORIES:
+                    category = "boss" if slot in BOSS_SLOT_NAMES else "character"
+                aliases = item.get("aliases") if isinstance(item.get("aliases"), list) else []
+                lore = redact_sensitive_text(str(item.get("lore") or "")).strip()[:240]
+                tags = item.get("tags") if isinstance(item.get("tags"), list) else []
+                reason = redact_sensitive_text(str(item.get("reason") or result.get("reason") or "")).strip()[:140]
+
+                if not name or conf < 0.40:
+                    continue
+                nkey = name.lower()
+                if nkey in seen_item_names:
+                    continue
+                seen_item_names.add(nkey)
+
+                # Slot-category guard: prevent BOSS slots from mis-enrolling playable party characters or vice versa
+                if slot in BOSS_SLOT_NAMES and category == "character":
+                    last_ignored_action = "ignored_category_mismatch"
+                    self._record_auto_event(
+                        {
+                            "game_id": gid,
+                            "type": "auto_identify",
+                            "status": "ignored",
+                            "slot": slot,
+                            "detail": f"[{slot}] 略過誤判為玩家角色「{name}」的結果",
+                        }
+                    )
+                    continue
+                if slot in PORTRAIT_SLOT_NAMES and category in ("location", "ui"):
+                    last_ignored_action = "ignored_category_mismatch"
+                    self._record_auto_event(
+                        {
+                            "game_id": gid,
+                            "type": "auto_identify",
+                            "status": "ignored",
+                            "slot": slot,
+                            "detail": f"[{slot}] 略過非角色介面／場景結果（{name}）",
+                        }
+                    )
+                    continue
+
+                if conf >= enroll_th:
+                    saved_ent = self.upsert_entity(
+                        game_id=gid,
+                        name=name,
+                        category=category,
+                        aliases=aliases,
+                        lore=lore,
+                        tags=tags,
+                        crop_bgr=crop_bgr,
+                        auto_learned=True,
+                    )
+                    enrolled_entities.append(saved_ent)
+                    self._record_auto_event(
+                        {
+                            "game_id": gid,
+                            "type": "auto_identify",
+                            "status": "auto_enrolled",
+                            "slot": slot,
+                            "name": saved_ent["name"],
+                            "confidence": round(conf, 3),
+                            "detail": f"✅ 自動入庫「{saved_ent['name']}」（信心 {int(round(conf * 100))}%）｜ {lore[:48]}",
+                        }
+                    )
+                else:
+                    # 0.40 <= conf < enroll_th -> save to pending candidates for 1-click user review in /debug
+                    cand_id = f"cand_{uuid.uuid4().hex[:8]}"
+                    img_fname = ""
+                    if crop_bgr is not None and crop_bgr.size > 0:
+                        pdir = self._pending_images_dir(gid)
+                        pdir.mkdir(parents=True, exist_ok=True)
+                        ok_enc, buf = cv2.imencode(".jpg", crop_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
+                        if ok_enc:
+                            img_fname = f"{cand_id}.jpg"
+                            (pdir / img_fname).write_bytes(buf.tobytes())
+                    cand = {
+                        "id": cand_id,
                         "game_id": gid,
-                        "type": "auto_identify",
-                        "status": "auto_enrolled",
                         "slot": slot,
-                        "name": saved_ent["name"],
+                        "name": name,
+                        "category": category,
+                        "aliases": aliases[:8],
+                        "lore": lore,
+                        "tags": tags[:6],
                         "confidence": round(conf, 3),
-                        "detail": f"✅ 自動入庫「{saved_ent['name']}」（信心 {int(round(conf * 100))}%）｜ {lore[:48]}",
+                        "reason": reason,
+                        "image": img_fname,
+                        "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
                     }
-                )
+                    with self._lock:
+                        cands = self.load_pending_candidates(gid)
+                        cands.append(cand)
+                        self._save_pending_candidates(gid, cands)
+                    pending_candidates.append(cand)
+                    self._record_auto_event(
+                        {
+                            "game_id": gid,
+                            "type": "auto_identify",
+                            "status": "pending_review",
+                            "slot": slot,
+                            "name": name,
+                            "confidence": round(conf, 3),
+                            "detail": f"🟡 待確認候選「{name}」（信心 {int(round(conf * 100))}% < {int(round(enroll_th * 100))}%）",
+                        }
+                    )
+
+            if enrolled_entities:
                 return {
                     "ok": True,
                     "action": "auto_enrolled",
-                    "entity": saved_ent,
-                    "confidence": conf,
+                    "entity": enrolled_entities[0],
+                    "entities": enrolled_entities,
+                    "pending_candidates": pending_candidates,
+                    "confidence": best_conf,
                 }
-
-            # 0.40 <= conf < enroll_th -> save to pending candidates for 1-click user review in /debug
-            cand_id = f"cand_{uuid.uuid4().hex[:8]}"
-            img_fname = ""
-            if crop_bgr is not None and crop_bgr.size > 0:
-                pdir = self._pending_images_dir(gid)
-                pdir.mkdir(parents=True, exist_ok=True)
-                ok_enc, buf = cv2.imencode(".jpg", crop_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
-                if ok_enc:
-                    img_fname = f"{cand_id}.jpg"
-                    (pdir / img_fname).write_bytes(buf.tobytes())
-            cand = {
-                "id": cand_id,
-                "game_id": gid,
-                "slot": slot,
-                "name": name,
-                "category": category,
-                "aliases": aliases[:8],
-                "lore": lore,
-                "tags": tags[:6],
-                "confidence": round(conf, 3),
-                "reason": reason,
-                "image": img_fname,
-                "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-            }
-            with self._lock:
-                cands = self.load_pending_candidates(gid)
-                cands.append(cand)
-                self._save_pending_candidates(gid, cands)
-            self._record_auto_event(
-                {
-                    "game_id": gid,
-                    "type": "auto_identify",
-                    "status": "pending_review",
-                    "slot": slot,
-                    "name": name,
-                    "confidence": round(conf, 3),
-                    "detail": f"🟡 待確認候選「{name}」（信心 {int(round(conf * 100))}% < {int(round(enroll_th * 100))}%）",
+            if pending_candidates:
+                return {
+                    "ok": True,
+                    "action": "pending_review",
+                    "candidate": pending_candidates[0],
+                    "candidates": pending_candidates,
+                    "confidence": best_conf,
                 }
-            )
-            return {"ok": True, "action": "pending_review", "candidate": cand, "confidence": conf}
+            if last_ignored_action == "ignored":
+                self._record_auto_event(
+                    {
+                        "game_id": gid,
+                        "type": "auto_identify",
+                        "status": "ignored",
+                        "slot": slot,
+                        "detail": f"[{slot}] 非有效角色／信心過低（{int(round(best_conf * 100))}%），已略過",
+                    }
+                )
+            return {"ok": True, "action": last_ignored_action, "confidence": best_conf}
 
         return {"ok": False, "error": f"未知任務類型：{jtype}"}
 
@@ -1745,7 +1606,15 @@ class GameAtlasStore:
         clean = str(text or "").strip().lower()
         if len(clean) < 2:
             return None
-        for ent in self.load_entities(game_id):
+        entities = self.load_entities(game_id)
+        # Prefer exact name/alias matches before substring matches
+        for ent in entities:
+            names = [ent["name"]] + list(ent.get("aliases") or [])
+            for nm in names:
+                nlow = str(nm or "").strip().lower()
+                if len(nlow) >= 2 and nlow == clean:
+                    return ent
+        for ent in entities:
             names = [ent["name"]] + list(ent.get("aliases") or [])
             for nm in names:
                 nlow = str(nm or "").strip().lower()
@@ -1809,7 +1678,7 @@ class GameAtlasStore:
         ocr_ms = 0.0
         if ocr_rois and ocr_worker is not None:
             try:
-                ocr_texts, ocr_ms = ocr_worker.read_wow_rois(raw_bgr, ocr_rois)
+                ocr_texts, ocr_ms = ocr_worker.read_rois(raw_bgr, ocr_rois)
             except Exception as exc:
                 logger.warning("GameAtlas OCR failed for %s: %s", gid, exc)
 
@@ -1830,41 +1699,97 @@ class GameAtlasStore:
                 continue
             mode = str(roi_modes.get(slot, GAME_ROI_DEFAULT_MODES.get(slot, "atlas")))
             crop = crop_normalized_box(raw_bgr, box)
-            ocr_txt = redact_sensitive_text(str(ocr_texts.get(slot) or "")).strip()[:120]
+            ocr_txt = redact_sensitive_text(str(ocr_texts.get(slot) or "")).strip()[:200]
+            is_boss_slot = slot in BOSS_SLOT_NAMES
 
             matched_ent: dict[str, Any] | None = None
+            extra_boss_ents: list[dict[str, Any]] = []
             match_score = 0.0
             second_score = 0.0
             best_cand = ""
             match_source = ""
 
-            if crop is not None and "atlas" in mode:
-                cats = ("character",) if slot in ("ACTIVE_CHAR", "SQUAD_1", "SQUAD_2", "SQUAD_3", "SQUAD_4") else None
-                m = self.match_crop(gid, crop, threshold=threshold, categories=cats)
-                match_score = float(m.get("score") or 0.0)
-                second_score = float(m.get("second_score") or 0.0)
-                best_cand = str(m.get("best_candidate") or "")
-                if m.get("matched") and m.get("entity"):
-                    matched_ent = m["entity"]
-                    match_source = "visual_atlas"
+            if is_boss_slot:
+                parsed_boss_names = parse_boss_names_from_ocr(ocr_txt)
+                resolved_bosses: list[dict[str, Any]] = []
+                unknown_boss_names: list[str] = []
+                seen_local_ids: set[str] = set()
+                for b_nm in parsed_boss_names:
+                    ent_b = self.resolve_entity_by_text(gid, b_nm)
+                    if ent_b is not None:
+                        if ent_b["id"] not in seen_local_ids:
+                            seen_local_ids.add(ent_b["id"])
+                            resolved_bosses.append(ent_b)
+                    else:
+                        unknown_boss_names.append(b_nm)
+                if not resolved_bosses and ocr_txt:
+                    ent_fb = self.resolve_entity_by_text(gid, ocr_txt)
+                    if ent_fb is not None:
+                        resolved_bosses.append(ent_fb)
 
-            if matched_ent is None and ocr_txt:
-                resolved = self.resolve_entity_by_text(gid, ocr_txt)
-                if resolved is not None:
-                    matched_ent = resolved
-                    match_score = max(match_score, 0.99)
+                if resolved_bosses:
+                    matched_ent = resolved_bosses[0]
+                    extra_boss_ents = resolved_bosses[1:]
+                    match_score = 0.99
                     match_source = "ocr_atlas"
+                elif crop is not None and "atlas" in mode and has_boss_hp_bar_visual(crop):
+                    # Strict visual fallback only when OCR couldn't read stylized Boss text
+                    m = self.match_crop(
+                        gid,
+                        crop,
+                        threshold=max(threshold + 0.16, 0.85),
+                        categories=("boss", "enemy"),
+                    )
+                    match_score = float(m.get("score") or 0.0)
+                    second_score = float(m.get("second_score") or 0.0)
+                    best_cand = str(m.get("best_candidate") or "")
+                    if m.get("matched") and m.get("entity"):
+                        matched_ent = m["entity"]
+                        match_source = "visual_atlas"
 
-            if (
-                matched_ent is None
-                and allow_auto_learn
-                and enqueued_count < 4
-                and crop is not None
-                and "atlas" in mode
-            ):
-                if slot == "BOSS" and (not has_boss_hp_bar_visual(crop) or (ocr_worker is not None and not has_meaningful_boss_text(ocr_txt))):
-                    pass
-                else:
+                if (
+                    allow_auto_learn
+                    and enqueued_count < 4
+                    and crop is not None
+                    and "atlas" in mode
+                    and has_boss_hp_bar_visual(crop)
+                    and (bool(unknown_boss_names) or (not parsed_boss_names and matched_ent is None))
+                ):
+                    queued = self._maybe_enqueue_auto_identify(
+                        profile,
+                        raw_bgr,
+                        slot=slot,
+                        crop_bgr=crop,
+                        ocr_hint=" / ".join(parsed_boss_names) if parsed_boss_names else ocr_txt,
+                        bypass_throttle=True,
+                    )
+                    if queued is not None:
+                        enqueued_count += 1
+            else:
+                if crop is not None and "atlas" in mode:
+                    cats = ("character",) if slot in PORTRAIT_SLOT_NAMES else None
+                    m = self.match_crop(gid, crop, threshold=threshold, categories=cats)
+                    match_score = float(m.get("score") or 0.0)
+                    second_score = float(m.get("second_score") or 0.0)
+                    best_cand = str(m.get("best_candidate") or "")
+                    if m.get("matched") and m.get("entity"):
+                        matched_ent = m["entity"]
+                        match_source = "visual_atlas"
+
+                if matched_ent is None and ocr_txt:
+                    resolved = self.resolve_entity_by_text(gid, ocr_txt)
+                    if resolved is not None:
+                        matched_ent = resolved
+                        match_score = max(match_score, 0.99)
+                        match_source = "ocr_atlas"
+
+                if (
+                    matched_ent is None
+                    and allow_auto_learn
+                    and enqueued_count < 4
+                    and crop is not None
+                    and "atlas" in mode
+                ):
                     queued = self._maybe_enqueue_auto_identify(
                         profile,
                         raw_bgr,
@@ -1915,6 +1840,25 @@ class GameAtlasStore:
                     if matched_ent["id"] not in seen_other_ids:
                         seen_other_ids.add(matched_ent["id"])
                         other_entities.append(item)
+                    for extra_ent in extra_boss_ents:
+                        if extra_ent["id"] not in seen_other_ids:
+                            seen_other_ids.add(extra_ent["id"])
+                            extra_item: dict[str, Any] = {
+                                "slot": slot,
+                                "mode": mode,
+                                "matched": True,
+                                "source": "ocr_atlas",
+                                "score": 0.99,
+                                "second_score": 0.0,
+                                "best_candidate": extra_ent["name"],
+                                "ocr_text": ocr_txt,
+                                "entity_id": extra_ent["id"],
+                                "name": extra_ent["name"],
+                                "category": extra_ent["category"],
+                                "lore": extra_ent.get("lore", ""),
+                            }
+                            roi_matches.append(extra_item)
+                            other_entities.append(extra_item)
 
         # If no separate ACTIVE_CHAR box exists, infer active character when one SQUAD slot clearly glows brighter
         if active_char is None and len(squad_highlight_scores) >= 2:
@@ -1984,11 +1928,18 @@ def format_atlas_prompt_block(
             lore_bits = [f"{m['name']}：{m['lore']}" for m in squad_members[:2] if m.get("lore")]
             if lore_bits:
                 lines.append("  - [SQUAD_LORE] " + " ｜ ".join(lore_bits))
+    boss_ents = [
+        e for e in other_entities
+        if e.get("category") == "boss" or str(e.get("slot") or "") in BOSS_SLOT_NAMES
+    ]
+    if len(boss_ents) >= 2:
+        boss_names_joined = " ＋ ".join(b["name"] for b in boss_ents[:4])
+        lines.append(f"  - [MULTI_BOSS] 目前為多 Boss 同時戰鬥（共 {len(boss_ents)} 隻）：{boss_names_joined}")
     for ent in other_entities:
         cat_zh = ENTITY_CATEGORY_ZH.get(ent.get("category", ""), "物件")
         lore_part = f" ｜ 資料：{ent['lore']}" if ent.get("lore") else ""
         lines.append(f"  - [{ent['slot']}] 已辨識{cat_zh}：{ent['name']} ({int(round(ent['score'] * 100))}%){lore_part}")
-    for slot in ("ZONE", "BOSS", "DIALOG"):
+    for slot in ("ZONE", "BOSS", "BOSS_2", "BOSS_3", "BOSS_4", "DIALOG"):
         txt = str(ocr_texts.get(slot) or "").strip()
         if txt:
             lines.append(f"  - [{slot}] HUD文字 OCR：{txt}")
@@ -2032,7 +1983,30 @@ def build_atlas_evidence_and_keywords(
                 if kw not in keywords:
                     keywords.append(kw)
 
-    for ent in other_entities[:2]:
+    boss_ents = [
+        e for e in other_entities
+        if e.get("category") == "boss" or str(e.get("slot") or "") in BOSS_SLOT_NAMES
+    ]
+    non_boss_ents = [e for e in other_entities if e not in boss_ents]
+
+    if len(boss_ents) >= 2:
+        boss_joined = " ＋ ".join(b["name"] for b in boss_ents[:4])
+        evidence.append(f"同時面對 {len(boss_ents)} 隻 Boss：{boss_joined}")
+        for b in boss_ents[:4]:
+            kw = b["name"].lower()[:32]
+            if kw not in keywords:
+                keywords.append(kw)
+    else:
+        for ent in boss_ents[:1]:
+            cat_zh = ENTITY_CATEGORY_ZH.get(ent.get("category", ""), "Boss")
+            lore = str(ent.get("lore") or "").strip()
+            lore_short = f"（{lore[:32]}）" if lore else ""
+            evidence.append(f"辨識{cat_zh}：{ent['name']}{lore_short}")
+            kw = ent["name"].lower()[:32]
+            if kw not in keywords:
+                keywords.append(kw)
+
+    for ent in non_boss_ents[:2]:
         cat_zh = ENTITY_CATEGORY_ZH.get(ent.get("category", ""), "目標")
         lore = str(ent.get("lore") or "").strip()
         lore_short = f"（{lore[:32]}）" if lore else ""
@@ -2045,7 +2019,7 @@ def build_atlas_evidence_and_keywords(
     if zone_txt:
         evidence.append(f"區域/任務：{zone_txt[:48]}")
 
-    return evidence[:3], keywords[:5]
+    return evidence[:4], keywords[:6]
 
 
 def merge_atlas_into_parsed(parsed: dict[str, Any], atlas_res: dict[str, Any] | None) -> dict[str, Any]:

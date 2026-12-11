@@ -12,24 +12,11 @@ from typing import Any, Callable
 import cv2
 import numpy as np
 
-from vision.game_atlas import merge_atlas_into_parsed, summarize_atlas_for_log
+from vision.game_atlas import summarize_atlas_for_log
 from vision.privacy import evaluate_privacy
-from vision.wow_bridge import (
-    bridge_to_party_info,
-    bridge_to_prompt_block,
-    bridge_to_resource_info,
-    build_bridge_instant_raw_state,
-    decode_wow_bridge,
-    detect_bridge_fast_trigger,
-    merge_bridge_into_ocr_texts,
-)
-from vision.wow_vision import (
-    build_wow_composite_image,
-    detect_wow_party_blocks,
-    detect_wow_resource_bar,
-    detect_wow_version,
-    reconcile_wow_output,
-)
+from vision.vision_pipeline import run_generic_analysis_pipeline, run_wow_analysis_pipeline
+from vision.wow_bridge import decode_wow_bridge, detect_bridge_fast_trigger
+from vision.wow_vision import detect_wow_version
 
 logger = logging.getLogger("vision.stream")
 
@@ -503,7 +490,7 @@ class StreamWatcher:
                         process_name=decision.foreground_process,
                         window_title=decision.foreground_title,
                         exe_path=decision.foreground_exe_path,
-                        ocr_worker=ctx.wow_ocr,
+                        ocr_worker=ctx.ocr_engine,
                     )
                 except Exception as exc:
                     logger.warning("Background GameAtlas discovery error: %s", exc)
@@ -662,160 +649,34 @@ class StreamWatcher:
                 hires_w, hires_h = fresh.width, fresh.height
 
             use_wow = bool(wow_version and wow_profile and wow_profile.get("enabled", True))
-            wow_roi_slots: list[str] = []
-            wow_few_shot_count = 0
-            wow_ocr_texts: dict[str, str] = {}
-            wow_ocr_ms = 0.0
-            wow_party_info: dict[str, Any] | None = None
-            wow_resource_info: dict[str, Any] | None = None
-            wow_bridge_info: dict[str, Any] | None = None
-            atlas_res: dict[str, Any] | None = None
-
             if use_wow and wow_version and wow_profile is not None:
-                vlm_img_b64 = hires_base_b64
                 scout_evt_type = str(scout_res.get("event_type") or "").strip().lower()
                 is_bridge_instant = (
                     used_mode in ("bridge_fast", "bridge_death_instant")
                     and scout_evt_type in BRIDGE_URGENT_INSTANT_EVENTS
                     and not force_stage2
                 )
-                if hires_raw_bgr is not None:
-                    wow_bridge_info = decode_wow_bridge(hires_raw_bgr) or curr_bridge
-                    if wow_bridge_info:
-                        ctx.update_wow_bridge(wow_bridge_info)
-                        wow_party_info = bridge_to_party_info(wow_bridge_info)
-                        wow_resource_info = bridge_to_resource_info(wow_bridge_info)
-                        # Urgent Bridge survival/aggro alerts skip slow OCR & VLM completely (<5ms Stage 2!)
-                        if not is_bridge_instant:
-                            ocr_rois = {k: v for k, v in ver_rois.items() if k in ("DPS", "ALERT")}
-                            if ocr_rois:
-                                wow_ocr_texts, wow_ocr_ms = ctx.wow_ocr.read_wow_rois(hires_raw_bgr, ocr_rois)
-                        wow_ocr_texts = merge_bridge_into_ocr_texts(wow_bridge_info, wow_ocr_texts)
-                    elif ver_rois:
-                        wow_party_info = detect_wow_party_blocks(hires_raw_bgr, ver_rois.get("PARTY")) if "PARTY" in ver_rois else None
-                        wow_ocr_texts, wow_ocr_ms = ctx.wow_ocr.read_wow_rois(hires_raw_bgr, ver_rois)
-                        wow_resource_info = (
-                            detect_wow_resource_bar(hires_raw_bgr, ver_rois.get("RESOURCE"), wow_ocr_texts.get("RESOURCE", ""))
-                            if "RESOURCE" in ver_rois
-                            else None
-                        )
-                    if ver_rois and not is_bridge_instant:
-                        # When Bridge already provides exact ZONE/PLAYER/TARGET/PARTY/RESOURCE, only zoom DPS/ALERT
-                        # and keep a crisp 1280x720 world overview so VLM clearly sees mounts/AoE/UI/scenery!
-                        active_comp_rois = (
-                            {k: v for k, v in ver_rois.items() if k in ("DPS", "ALERT")}
-                            if wow_bridge_info
-                            else ver_rois
-                        )
-                        vlm_img_b64, hires_w, hires_h, wow_roi_slots = build_wow_composite_image(
-                            hires_raw_bgr,
-                            active_comp_rois,
-                            overview_max_width=min(1280 if wow_bridge_info else 1152, hires_w),
-                            overview_max_height=min(720 if wow_bridge_info else 648, hires_h),
-                            jpeg_quality=max(88, ctx.settings.capture.jpeg_quality),
-                            use_hud_strip=bool(wow_profile.get("use_hud_strip", True)) and bool(active_comp_rois),
-                            party_info=wow_party_info,
-                        )
-                    elif wow_bridge_info and not is_bridge_instant:
-                        # Even without calibrated DPS/ALERT ROIs, re-encode crisp 720p overview for Dual-Track VLM
-                        scale_w = min(1.0, 1280 / max(1, hires_raw_bgr.shape[1]), 720 / max(1, hires_raw_bgr.shape[0]))
-                        ov_img = (
-                            cv2.resize(
-                                hires_raw_bgr,
-                                (max(320, int(round(hires_raw_bgr.shape[1] * scale_w))), max(180, int(round(hires_raw_bgr.shape[0] * scale_w)))),
-                                interpolation=cv2.INTER_AREA,
-                            )
-                            if scale_w < 0.999
-                            else hires_raw_bgr
-                        )
-                        ok_ov, ov_buf = cv2.imencode(".jpg", ov_img, [int(cv2.IMWRITE_JPEG_QUALITY), max(88, ctx.settings.capture.jpeg_quality)])
-                        if ok_ov:
-                            vlm_img_b64 = base64.b64encode(ov_buf.tobytes()).decode("ascii")
-                            hires_w, hires_h = int(ov_img.shape[1]), int(ov_img.shape[0])
-
-                if is_bridge_instant and wow_bridge_info:
-                    # ZERO-VLM INSTANT FAST-PATH (<2ms instead of 14,000ms!):
-                    # Bridge already gave 100% exact ground truth — synthesize structured state directly!
-                    frame_id = ctx.store_cached_frame(
-                        composite_b64=hires_base_b64,
-                        raw_b64=hires_base_b64,
-                        raw_bgr=hires_raw_bgr,
-                        wow_version=wow_version,
-                        app_title=effective_identity or decision.foreground_title,
-                        width=hires_w,
-                        height=hires_h,
-                    )
-                    raw_inst = build_bridge_instant_raw_state(
-                        wow_bridge_info,
-                        str(scout_res.get("event_type") or ""),
-                        str(scout_res.get("reason") or ""),
-                    )
-                    wow_state, ev_list, inst_summary, inst_kw = reconcile_wow_output(
-                        raw_inst,
-                        wow_version,
-                        wow_profile,
-                        party_info=wow_party_info,
-                        resource_info=wow_resource_info,
-                        bridge_info=wow_bridge_info,
-                    )
-                    parsed = {
-                        "wow_version": wow_version,
-                        "wow_state": wow_state,
-                        "visible_evidence": ev_list,
-                        "summary": inst_summary,
-                        "keywords": inst_kw,
-                        "mood_hint": wow_state.get("mood_hint") or raw_inst["mood_hint"],
-                        "should_react": True,
-                    }
-                    hires_vlm_ms = 0.2
-                else:
-                    # Skip heavy multi-image Few-Shot turns when Bridge already supplies exact ground truth!
-                    few_shots = (
-                        []
-                        if wow_bridge_info
-                        else (
-                            ctx.wow_samples.select_few_shot(wow_version, int(wow_profile.get("max_few_shot", 2)))
-                            if wow_profile.get("use_few_shot", True)
-                            else []
-                        )
-                    )
-                    wow_few_shot_count = len(few_shots)
-                    frame_id = ctx.store_cached_frame(
-                        composite_b64=vlm_img_b64,
-                        raw_b64=hires_base_b64,
-                        raw_bgr=hires_raw_bgr,
-                        wow_version=wow_version,
-                        app_title=effective_identity or decision.foreground_title,
-                        width=hires_w,
-                        height=hires_h,
-                    )
-                    parsed, hires_vlm_ms = ctx.vlm.analyze_wow(
-                        vlm_img_b64,
-                        wow_version=wow_version,
-                        profile=wow_profile,
-                        active_roi_slots=wow_roi_slots,
-                        ocr_texts=wow_ocr_texts,
-                        party_info=wow_party_info,
-                        resource_info=wow_resource_info,
-                        bridge_info=wow_bridge_info,
-                        few_shot_samples=few_shots,
-                        proactive=True,
-                        sensitivity=sensitivity,
-                        vlm_prompts=ctx.get_active_vlm_prompts(overrides.get("vlm_prompts")),
-                        ollama_url=ollama_url,
-                        model=model_name,
-                    )
-                    # Stage B Data Flywheel: diversity-filtered harvest for WoW visual_scene training
-                    try:
-                        ctx.game_samples.maybe_harvest_frame(
-                            game_id=f"wow-{wow_version}",
-                            game_name=f"魔獸世界 ({wow_version})",
-                            raw_bgr=hires_raw_bgr,
-                            ground_truth_hints=bridge_to_prompt_block(wow_bridge_info) if wow_bridge_info else "",
-                            student_draft=str(parsed.get("summary") or ""),
-                        )
-                    except Exception:
-                        pass
+                pipe = run_wow_analysis_pipeline(
+                    ctx,
+                    raw_bgr=hires_raw_bgr,
+                    base_jpeg_b64=hires_base_b64,
+                    width=hires_w,
+                    height=hires_h,
+                    wow_version=wow_version,
+                    wow_profile=wow_profile,
+                    foreground_title=decision.foreground_title,
+                    effective_identity=effective_identity,
+                    proactive=True,
+                    sensitivity=sensitivity,
+                    vlm_prompts=ctx.get_active_vlm_prompts(overrides.get("vlm_prompts")),
+                    ollama_url=ollama_url,
+                    model=model_name,
+                    pre_bridge_info=curr_bridge,
+                    is_bridge_instant=is_bridge_instant,
+                    instant_event_type=str(scout_res.get("event_type") or ""),
+                    instant_reason=str(scout_res.get("reason") or ""),
+                    harvest_stage_b=True,
+                )
             else:
                 # Re-encode crisp 720p overview for non-WoW Stage 2 (fast vision token budget)
                 scale = min(1.0, 1280 / max(1, hires_raw_bgr.shape[1]), 720 / max(1, hires_raw_bgr.shape[0]))
@@ -831,55 +692,37 @@ class StreamWatcher:
                 ok_enc, enc_buf = cv2.imencode(".jpg", hi_img, [int(cv2.IMWRITE_JPEG_QUALITY), ctx.settings.capture.jpeg_quality])
                 hi_b64 = base64.b64encode(enc_buf.tobytes()).decode("ascii") if ok_enc else hires_base_b64
                 hires_w, hires_h = int(hi_img.shape[1]), int(hi_img.shape[0])
-                frame_id = ctx.store_cached_frame(
-                    composite_b64=hi_b64,
-                    raw_b64=hi_b64,
+                pipe = run_generic_analysis_pipeline(
+                    ctx,
                     raw_bgr=hires_raw_bgr,
-                    wow_version=wow_version,
-                    app_title=effective_identity or decision.foreground_title,
+                    base_jpeg_b64=hi_b64,
                     width=hires_w,
                     height=hires_h,
-                )
-                atlas_res = ctx.game_atlas.analyze_frame(
-                    hires_raw_bgr,
                     process_name=decision.foreground_process,
-                    window_title=decision.foreground_title,
+                    foreground_title=decision.foreground_title,
                     exe_path=decision.foreground_exe_path,
-                    ocr_worker=ctx.wow_ocr,
-                )
-                dyn_few_shots = (
-                    ctx.game_samples.select_dynamic_few_shot(atlas_res["game_id"], hires_raw_bgr)
-                    if (atlas_res and atlas_res.get("game_id"))
-                    else []
-                )
-                wow_few_shot_count = len(dyn_few_shots)
-                parsed, hires_vlm_ms = ctx.vlm.analyze_proactive(
-                    hi_b64,
-                    decision.foreground_title,
-                    sensitivity,
-                    app_identity=effective_identity,
-                    process_name=decision.foreground_process,
+                    effective_identity=effective_identity,
+                    wow_version=wow_version,
                     focus_prompt=app_hint.focus_prompt if app_hint else "",
-                    atlas_prompt_block=str(atlas_res.get("prompt_block") or "") if atlas_res else "",
-                    few_shot_samples=dyn_few_shots,
                     extra_tags=app_hint.tags if app_hint else None,
+                    proactive=True,
+                    sensitivity=sensitivity,
                     vlm_prompts=ctx.get_active_vlm_prompts(overrides.get("vlm_prompts")),
                     ollama_url=ollama_url,
                     model=model_name,
+                    harvest_stage_b=True,
                 )
-                merge_atlas_into_parsed(parsed, atlas_res)
-                # Stage B Data Flywheel: auto-harvest diverse gameplay frames for Teacher distillation
-                if atlas_res and atlas_res.get("game_id"):
-                    try:
-                        ctx.game_samples.maybe_harvest_frame(
-                            game_id=str(atlas_res["game_id"]),
-                            game_name=str(atlas_res.get("display_name") or effective_identity),
-                            raw_bgr=hires_raw_bgr,
-                            ground_truth_hints=str(atlas_res.get("prompt_block") or ""),
-                            student_draft=str(parsed.get("summary") or ""),
-                        )
-                    except Exception:
-                        pass
+
+            parsed = pipe["parsed"]
+            hires_vlm_ms = pipe["vlm_ms"]
+            frame_id = pipe["frame_id"]
+            hires_w, hires_h = pipe["vlm_w"], pipe["vlm_h"]
+            wow_roi_slots = pipe["wow_roi_slots"]
+            wow_few_shot_count = pipe["few_shot_count"]
+            ocr_texts = pipe["ocr_texts"]
+            ocr_ms = pipe["ocr_ms"]
+            wow_party_info = pipe["wow_party_info"]
+            atlas_res = pipe["atlas_res"]
 
             hires_total_ms = (time.perf_counter() - t_hi) * 1000.0
             self._last_trigger_at = time.time()
@@ -934,8 +777,10 @@ class StreamWatcher:
                     "wow_state": parsed.get("wow_state") if use_wow else None,
                     "wow_roi_slots": wow_roi_slots,
                     "wow_few_shot_count": wow_few_shot_count,
-                    "wow_ocr_texts": wow_ocr_texts,
-                    "wow_ocr_ms": wow_ocr_ms,
+                    "ocr_texts": ocr_texts,
+                    "ocr_ms": ocr_ms,
+                    "wow_ocr_texts": ocr_texts if use_wow else {},
+                    "wow_ocr_ms": ocr_ms if use_wow else 0.0,
                     "wow_party_count": int(wow_party_info["count"]) if wow_party_info else -1,
                     "game_atlas": atlas_log,
                     "scout_event": scout_res.get("event_type"),
