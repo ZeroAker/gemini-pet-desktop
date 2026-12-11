@@ -281,6 +281,7 @@ class StreamWatcher:
         self._last_scout_at: float = 0.0
         self._last_trigger_at: float = 0.0
         self._last_death_react_at: float = 0.0
+        self._last_atlas_scan_at: float = 0.0
         self._last_scout_jpeg: bytes | None = None
 
         self._stats: dict[str, Any] = {
@@ -489,6 +490,21 @@ class StreamWatcher:
                 self._stats["last_global_diff"] = round(global_diff, 2)
                 self._stats["last_roi_diff"] = round(roi_diff, 2)
                 self._stats["last_app"] = decision.foreground_title[:80]
+
+            # Stage 0 Background Game Visual Atlas Auto-Discovery (<2ms OpenCV, 0 VLM cost!):
+            # Runs every 4s for registered non-WoW games regardless of static-screen skip or react cooldown,
+            # so new games auto-calibrate and all 4 party characters auto-learn immediately while playing!
+            if not wow_version and (now_ts - self._last_atlas_scan_at) >= 4.0:
+                self._last_atlas_scan_at = now_ts
+                try:
+                    ctx.game_atlas.background_discover_frame(
+                        raw_bgr,
+                        process_name=decision.foreground_process,
+                        window_title=decision.foreground_title,
+                        exe_path=decision.foreground_exe_path,
+                    )
+                except Exception as exc:
+                    logger.warning("Background GameAtlas discovery error: %s", exc)
 
             # Gate 1: Static screen skip (0 GPU LLM cost — unless Bridge detected a critical instant event!)
             if (

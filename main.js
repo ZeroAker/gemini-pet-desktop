@@ -1058,6 +1058,16 @@ async function runAtlasJobPoll() {
 
   isAtlasJobPollRunning = true;
   try {
+    // Also self-heal StreamWatcher if proactiveEnabled is true but Sidecar restarted/stood by
+    const cfg = visionService.getVisionConfig();
+    if (
+      cfg.proactiveEnabled &&
+      typeof visionService.isStreamWatcherActive === 'function' &&
+      !visionService.isStreamWatcherActive() &&
+      typeof visionService.syncStreamWatcher === 'function'
+    ) {
+      await visionService.syncStreamWatcher(true).catch(() => {});
+    }
     const job = await visionService.popAtlasJob();
     if (job && job.job_id && mainWindow && !mainWindow.isDestroyed() && !isSetupMode) {
       mainWindow.webContents.send('vision:atlas-job', job);
@@ -1256,7 +1266,7 @@ app.whenReady().then(() => {
   }, 2500);
   atlasJobTimer = setInterval(() => {
     runAtlasJobPoll().catch(() => {});
-  }, 3500);
+  }, 2000);
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {

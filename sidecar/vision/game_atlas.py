@@ -73,6 +73,33 @@ def _normalize_proc(proc: str) -> str:
     return p[:-4] if p.endswith(".exe") else p
 
 
+def _box_iou(a: list[int], b: list[int]) -> float:
+    ax1, ay1, ax2, ay2 = a
+    bx1, by1, bx2, by2 = b
+    ix1 = max(ax1, bx1)
+    iy1 = max(ay1, by1)
+    ix2 = min(ax2, bx2)
+    iy2 = min(ay2, by2)
+    iw = max(0, ix2 - ix1)
+    ih = max(0, iy2 - iy1)
+    inter = iw * ih
+    if inter <= 0:
+        return 0.0
+    area_a = max(1, (ax2 - ax1) * (ay2 - ay1))
+    area_b = max(1, (bx2 - bx1) * (by2 - by1))
+    return inter / float(area_a + area_b - inter)
+
+
+def _ordered_atlas_slots(rois: dict[str, list[int]]) -> list[str]:
+    """Always scan character/squad slots before BOSS so party portraits are learned immediately."""
+    priority = ("ACTIVE_CHAR", "SQUAD_1", "SQUAD_2", "SQUAD_3", "SQUAD_4", "BOSS", "ZONE", "DIALOG")
+    ordered = [s for s in priority if s in rois]
+    for s in rois:
+        if s not in ordered:
+            ordered.append(s)
+    return ordered
+
+
 def _sanitize_box(raw_box: Any) -> list[int] | None:
     if not isinstance(raw_box, (list, tuple)) or len(raw_box) != 4:
         return None
@@ -856,6 +883,7 @@ class GameAtlasStore:
         slot: str,
         crop_bgr: np.ndarray,
         ocr_hint: str = "",
+        bypass_throttle: bool = False,
     ) -> dict[str, Any] | None:
         gid = profile["id"]
         if not profile.get("auto_learn", True):
@@ -868,13 +896,13 @@ class GameAtlasStore:
 
         now = time.time()
         with self._lock:
-            if (now - self._last_auto_id_at.get(gid, 0.0)) < 8.0:
+            if not bypass_throttle and (now - self._last_auto_id_at.get(gid, 0.0)) < 3.0:
                 return None
             if self._get_daily_count(gid) >= int(profile.get("daily_cloud_cap", 25)):
                 return None
             if self._is_seen_unknown(gid, feats):
                 return None
-            if len(self._pending_jobs) >= 8:
+            if len(self._pending_jobs) >= 10:
                 return None
 
             crop_b64 = _encode_bgr_jpeg_b64(crop_bgr, max_w=256, max_h=256, quality=90)
@@ -912,6 +940,60 @@ class GameAtlasStore:
             }
         )
         return {"job_id": job_id, "type": "auto_identify", "game_id": gid, "slot": slot}
+
+    def background_discover_frame(
+        self,
+        raw_bgr: np.ndarray,
+        *,
+        process_name: str = "",
+        window_title: str = "",
+        exe_path: str = "",
+    ) -> int:
+        """Ultra-fast (<2ms, 0 LLM) Stage-0 background scanner: auto-calibrates uncalibrated games
+        and queues ALL unknown party/boss portraits immediately without waiting for Stage-2 VLM triggers!"""
+        profile = self.match_profile(process_name, window_title, exe_path)
+        if profile is None or not profile.get("enabled", True) or not profile.get("auto_learn", True):
+            return 0
+
+        gid = profile["id"]
+        rois = profile.get("rois") or {}
+        if not rois:
+            cal = self.enqueue_auto_calibrate(profile, raw_bgr, process_name=process_name)
+            return 1 if cal else 0
+
+        roi_modes = profile.get("roi_modes") or GAME_ROI_DEFAULT_MODES
+        threshold = float(profile.get("match_threshold", 0.68))
+
+        # Ignore duplicate ACTIVE_CHAR if it overlaps one of SQUAD_1..4 (e.g. NTE/Genshin style HUD)
+        squad_boxes = [rois[s] for s in ("SQUAD_1", "SQUAD_2", "SQUAD_3", "SQUAD_4") if s in rois]
+        queued_count = 0
+        for slot in _ordered_atlas_slots(rois):
+            if queued_count >= 4:
+                break
+            mode = str(roi_modes.get(slot, GAME_ROI_DEFAULT_MODES.get(slot, "atlas")))
+            if "atlas" not in mode:
+                continue
+            box = rois[slot]
+            if slot == "ACTIVE_CHAR" and any(_box_iou(box, sb) >= 0.65 for sb in squad_boxes):
+                continue
+            crop = crop_normalized_box(raw_bgr, box)
+            if crop is None or not is_informative_crop(crop):
+                continue
+            cats = ("character",) if slot in ("ACTIVE_CHAR", "SQUAD_1", "SQUAD_2", "SQUAD_3", "SQUAD_4") else None
+            m = self.match_crop(gid, crop, threshold=threshold, categories=cats)
+            if m.get("matched"):
+                continue
+            queued = self._maybe_enqueue_auto_identify(
+                profile,
+                raw_bgr,
+                slot=slot,
+                crop_bgr=crop,
+                ocr_hint="",
+                bypass_throttle=True,
+            )
+            if queued is not None:
+                queued_count += 1
+        return queued_count
 
     def pop_next_job(self) -> dict[str, Any] | None:
         with self._lock:
@@ -955,6 +1037,14 @@ class GameAtlasStore:
                 if slot in GAME_ROI_SLOTS and box is not None:
                     merged_rois[slot] = box
                     added += 1
+            # Remove duplicate ACTIVE_CHAR if it overlaps one of SQUAD_1..4 so switching characters stays dynamic
+            if "ACTIVE_CHAR" in merged_rois:
+                ac_box = merged_rois["ACTIVE_CHAR"]
+                if any(
+                    s in merged_rois and _box_iou(ac_box, merged_rois[s]) >= 0.65
+                    for s in ("SQUAD_1", "SQUAD_2", "SQUAD_3", "SQUAD_4")
+                ):
+                    merged_rois.pop("ACTIVE_CHAR", None)
             if added > 0:
                 saved = self.save_profile({**prof, "rois": merged_rois})
                 notes = str(result.get("notes") or "")
@@ -1323,9 +1413,15 @@ class GameAtlasStore:
         seen_squad_ids: set[str] = set()
         other_entities: list[dict[str, Any]] = []
         seen_other_ids: set[str] = set()
-        enqueued_auto_id = False
+        enqueued_count = 0
+        squad_boxes = [rois[s] for s in ("SQUAD_1", "SQUAD_2", "SQUAD_3", "SQUAD_4") if s in rois]
+        squad_highlight_scores: list[tuple[float, dict[str, Any]]] = []
 
-        for slot, box in rois.items():
+        for slot in _ordered_atlas_slots(rois):
+            box = rois[slot]
+            # Skip redundant ACTIVE_CHAR if it was locked onto one of SQUAD_1..4
+            if slot == "ACTIVE_CHAR" and any(_box_iou(box, sb) >= 0.65 for sb in squad_boxes):
+                continue
             mode = str(roi_modes.get(slot, GAME_ROI_DEFAULT_MODES.get(slot, "atlas")))
             crop = crop_normalized_box(raw_bgr, box)
             ocr_txt = redact_sensitive_text(str(ocr_texts.get(slot) or "")).strip()[:120]
@@ -1356,7 +1452,7 @@ class GameAtlasStore:
             if (
                 matched_ent is None
                 and allow_auto_learn
-                and not enqueued_auto_id
+                and enqueued_count < 4
                 and crop is not None
                 and "atlas" in mode
             ):
@@ -1366,9 +1462,10 @@ class GameAtlasStore:
                     slot=slot,
                     crop_bgr=crop,
                     ocr_hint=ocr_txt,
+                    bypass_throttle=True,
                 )
                 if queued is not None:
-                    enqueued_auto_id = True
+                    enqueued_count += 1
 
             item: dict[str, Any] = {
                 "slot": slot,
@@ -1393,10 +1490,30 @@ class GameAtlasStore:
                     if matched_ent["id"] not in seen_squad_ids:
                         seen_squad_ids.add(matched_ent["id"])
                         squad_members.append(item)
+                        # Measure subtle outer-border highlight brightness around squad portrait to infer active slot
+                        exp_box = [
+                            max(0, box[0] - 12),
+                            max(0, box[1] - 8),
+                            min(1000, box[2] + 12),
+                            min(1000, box[3] + 8),
+                        ]
+                        exp_crop = crop_normalized_box(raw_bgr, exp_box)
+                        if exp_crop is not None and exp_crop.size > 0:
+                            hsv_e = cv2.cvtColor(exp_crop, cv2.COLOR_BGR2HSV)
+                            bright_ratio = float(np.mean(hsv_e[:, :, 2] >= 215))
+                            squad_highlight_scores.append((bright_ratio, item))
                 else:
                     if matched_ent["id"] not in seen_other_ids:
                         seen_other_ids.add(matched_ent["id"])
                         other_entities.append(item)
+
+        # If no separate ACTIVE_CHAR box exists, infer active character when one SQUAD slot clearly glows brighter
+        if active_char is None and len(squad_highlight_scores) >= 2:
+            squad_highlight_scores.sort(key=lambda pair: pair[0], reverse=True)
+            top_b, top_item = squad_highlight_scores[0]
+            sec_b = squad_highlight_scores[1][0]
+            if top_b >= 0.14 and (top_b - sec_b) >= 0.06:
+                active_char = top_item
 
         prompt_block = format_atlas_prompt_block(
             display_name=profile["display_name"],
