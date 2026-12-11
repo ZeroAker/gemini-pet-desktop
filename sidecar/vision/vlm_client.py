@@ -408,6 +408,42 @@ class LocalVlmClient:
             raise RuntimeError("Ollama returned empty content")
         return self._parse_json_content(content), elapsed_ms
 
+    @staticmethod
+    def _build_generic_few_shot_messages(
+        few_shot_samples: list[dict[str, Any]] | None,
+        game_label: str,
+        *,
+        proactive: bool,
+    ) -> list[dict[str, Any]]:
+        msgs: list[dict[str, Any]] = []
+        for sample in (few_shot_samples or [])[:2]:
+            s_b64 = sample.get("image_b64")
+            s_gt = sample.get("ground_truth")
+            if not s_b64 or not isinstance(s_gt, dict):
+                continue
+            gt_obj: dict[str, Any] = {
+                "visible_evidence": list(s_gt.get("visible_evidence") or [])[:4],
+                "summary": str(s_gt.get("summary") or ""),
+                "mood_hint": str(s_gt.get("mood_hint") or "thinking"),
+            }
+            if proactive:
+                gt_obj["should_react"] = bool(s_gt.get("should_react", True))
+                gt_obj["keywords"] = list(s_gt.get("keywords") or [])[:5]
+            msgs.append(
+                {
+                    "role": "user",
+                    "content": f"Reference example ({game_label or 'Game'}). Output strict Traditional Chinese JSON.",
+                    "images": [s_b64],
+                }
+            )
+            msgs.append(
+                {
+                    "role": "assistant",
+                    "content": json.dumps(gt_obj, ensure_ascii=False),
+                }
+            )
+        return msgs
+
     def analyze_capture(
         self,
         img_b64: str,
@@ -418,6 +454,7 @@ class LocalVlmClient:
         process_name: str = "",
         focus_prompt: str = "",
         atlas_prompt_block: str = "",
+        few_shot_samples: list[dict[str, Any]] | None = None,
         extra_tags: list[str] | None = None,
         vlm_prompts: dict[str, Any] | None = None,
         ollama_url: str | None = None,
@@ -429,6 +466,7 @@ class LocalVlmClient:
             system_prompt = f"{system_prompt}\nAPP-SPECIFIC FOCUS RULE: {focus_prompt.strip()}"
         if atlas_prompt_block.strip():
             system_prompt = f"{system_prompt}\n{atlas_prompt_block.strip()}"
+        few_shot_msgs = self._build_generic_few_shot_messages(few_shot_samples, app_identity or app_title, proactive=False)
         prompt_line = f"Identified App/Game: {app_identity or app_title or 'Unknown'}."
         if process_name:
             prompt_line += f" Process: {process_name}."
@@ -443,6 +481,7 @@ class LocalVlmClient:
             user_text=prompt_line,
             img_b64=img_b64,
             schema=CAPTURE_SCHEMA,
+            few_shot_messages=few_shot_msgs or None,
             ollama_url_override=ollama_url,
             model_override=model,
         )
@@ -477,6 +516,7 @@ class LocalVlmClient:
         process_name: str = "",
         focus_prompt: str = "",
         atlas_prompt_block: str = "",
+        few_shot_samples: list[dict[str, Any]] | None = None,
         extra_tags: list[str] | None = None,
         vlm_prompts: dict[str, Any] | None = None,
         ollama_url: str | None = None,
@@ -490,6 +530,7 @@ class LocalVlmClient:
             system_prompt = f"{system_prompt}\nAPP-SPECIFIC FOCUS RULE: {focus_prompt.strip()}"
         if atlas_prompt_block.strip():
             system_prompt = f"{system_prompt}\n{atlas_prompt_block.strip()}"
+        few_shot_msgs = self._build_generic_few_shot_messages(few_shot_samples, app_identity or app_title, proactive=True)
         user_text = (
             f"Identified App/Game: {app_identity or app_title or 'Unknown'}. "
             + (f"Process: {process_name}. " if process_name else "")
@@ -501,6 +542,7 @@ class LocalVlmClient:
             user_text=user_text,
             img_b64=img_b64,
             schema=PROACTIVE_SCHEMA,
+            few_shot_messages=few_shot_msgs or None,
             ollama_url_override=ollama_url,
             model_override=model,
         )

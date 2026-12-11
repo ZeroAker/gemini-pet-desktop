@@ -16,6 +16,7 @@ from vision.game_atlas import merge_atlas_into_parsed, summarize_atlas_for_log
 from vision.privacy import evaluate_privacy
 from vision.wow_bridge import (
     bridge_to_party_info,
+    bridge_to_prompt_block,
     bridge_to_resource_info,
     build_bridge_instant_raw_state,
     decode_wow_bridge,
@@ -804,6 +805,17 @@ class StreamWatcher:
                         ollama_url=ollama_url,
                         model=model_name,
                     )
+                    # Stage B Data Flywheel: diversity-filtered harvest for WoW visual_scene training
+                    try:
+                        ctx.game_samples.maybe_harvest_frame(
+                            game_id=f"wow-{wow_version}",
+                            game_name=f"魔獸世界 ({wow_version})",
+                            raw_bgr=hires_raw_bgr,
+                            ground_truth_hints=bridge_to_prompt_block(wow_bridge_info) if wow_bridge_info else "",
+                            student_draft=str(parsed.get("summary") or ""),
+                        )
+                    except Exception:
+                        pass
             else:
                 # Re-encode crisp 720p overview for non-WoW Stage 2 (fast vision token budget)
                 scale = min(1.0, 1280 / max(1, hires_raw_bgr.shape[1]), 720 / max(1, hires_raw_bgr.shape[0]))
@@ -835,6 +847,12 @@ class StreamWatcher:
                     exe_path=decision.foreground_exe_path,
                     ocr_worker=ctx.wow_ocr,
                 )
+                dyn_few_shots = (
+                    ctx.game_samples.select_dynamic_few_shot(atlas_res["game_id"], hires_raw_bgr)
+                    if (atlas_res and atlas_res.get("game_id"))
+                    else []
+                )
+                wow_few_shot_count = len(dyn_few_shots)
                 parsed, hires_vlm_ms = ctx.vlm.analyze_proactive(
                     hi_b64,
                     decision.foreground_title,
@@ -843,12 +861,25 @@ class StreamWatcher:
                     process_name=decision.foreground_process,
                     focus_prompt=app_hint.focus_prompt if app_hint else "",
                     atlas_prompt_block=str(atlas_res.get("prompt_block") or "") if atlas_res else "",
+                    few_shot_samples=dyn_few_shots,
                     extra_tags=app_hint.tags if app_hint else None,
                     vlm_prompts=ctx.get_active_vlm_prompts(overrides.get("vlm_prompts")),
                     ollama_url=ollama_url,
                     model=model_name,
                 )
                 merge_atlas_into_parsed(parsed, atlas_res)
+                # Stage B Data Flywheel: auto-harvest diverse gameplay frames for Teacher distillation
+                if atlas_res and atlas_res.get("game_id"):
+                    try:
+                        ctx.game_samples.maybe_harvest_frame(
+                            game_id=str(atlas_res["game_id"]),
+                            game_name=str(atlas_res.get("display_name") or effective_identity),
+                            raw_bgr=hires_raw_bgr,
+                            ground_truth_hints=str(atlas_res.get("prompt_block") or ""),
+                            student_draft=str(parsed.get("summary") or ""),
+                        )
+                    except Exception:
+                        pass
 
             hires_total_ms = (time.perf_counter() - t_hi) * 1000.0
             self._last_trigger_at = time.time()

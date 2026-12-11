@@ -109,7 +109,7 @@ DEBUG_HTML = """<!DOCTYPE html>
     <button class="tab-btn" data-tab="stream">📡 串流快篩監控 (Stage 1→2)</button>
     <button class="tab-btn" data-tab="game-atlas">🎮 遊戲圖鑑 & 物件認知 (Atlas)</button>
     <button class="tab-btn" data-tab="wow-cal">🔌 WoW Bridge & ROI 校準</button>
-    <button class="tab-btn" data-tab="wow-samples">📚 標準範例庫（Few-Shot / LoRA）</button>
+    <button class="tab-btn" data-tab="wow-samples">📚 多遊戲範例庫 & 訓練飛輪 (Stage B)</button>
   </div>
 
   <!-- TAB 1: LOGS -->
@@ -422,16 +422,69 @@ DEBUG_HTML = """<!DOCTYPE html>
     </div>
   </div>
 
-  <!-- TAB 3: GOLDEN SAMPLES -->
+  <!-- TAB 4: MULTI-GAME GOLDEN SAMPLES & TEACHER FLYWHEEL (STAGE B) -->
   <div class="tab-pane" id="tab-wow-samples">
-    <div class="row" style="justify-content:space-between;margin-bottom:12px;">
-      <div>
-        <strong style="font-size:15px;">📚 WoW 標準範例庫（自動支援 Few-Shot 糾偏 + 匯出 LoRA JSONL）</strong>
-        <div class="meta" id="samplesMetaLine">載入中...</div>
+    <div class="panel" style="margin-bottom:14px;border-color:rgba(46,204,113,0.4);background:linear-gradient(135deg,rgba(46,204,113,0.10),rgba(18,22,36,0.92));">
+      <div class="row" style="justify-content:space-between;align-items:center;">
+        <div>
+          <strong style="font-size:15px;">📚 多遊戲標準範例庫 &amp; 自動訓練飛輪（Dynamic Few-Shot ＋ LoRA JSONL）</strong>
+          <div class="meta" id="samplesMetaLine">載入中...</div>
+        </div>
+        <div class="row">
+          <select id="samplesGameFilter" style="min-width:160px;background:#0b0e19;color:#eef2ff;border:1px solid #2b3452;border-radius:8px;padding:6px 10px;font-size:12.5px;">
+            <option value="all">全部遊戲</option>
+            <option value="nte">異環 (nte)</option>
+            <option value="wow-forever">WoW Forever</option>
+            <option value="wow-retail">WoW Retail</option>
+          </select>
+          <button id="reloadSamplesBtn" type="button">🔄 重新載入</button>
+          <button id="saveFlywheelCfgBtn" type="button" class="primary">💾 儲存飛輪設定</button>
+        </div>
       </div>
-      <button id="reloadSamplesBtn" type="button">🔄 重新載入範例</button>
+
+      <div style="margin-top:10px;background:#0c101d;border:1px solid #263150;border-radius:8px;padding:8px 10px;">
+        <div class="row" style="justify-content:space-between;margin-bottom:5px;">
+          <span style="font-size:12.5px;font-weight:600;color:#d6e4ff;" id="loraProgressLabel">Stage C LoRA 訓練就緒進度：0 / 200 筆</span>
+          <span class="meta" id="flywheelLiveMeta">今日 Teacher：0/40</span>
+        </div>
+        <div style="height:8px;background:#1a2136;border-radius:999px;overflow:hidden;">
+          <div id="loraProgressBar" style="height:100%;width:0%;background:linear-gradient(90deg,#6c5ce7,#2ecc71);transition:width 0.3s;"></div>
+        </div>
+        <div class="wow-chips" id="samplesByGameChips" style="margin-top:6px;"></div>
+      </div>
+
+      <div class="field-row" style="margin-top:10px;grid-template-columns:1fr 0.7fr 0.7fr 0.7fr 0.7fr 0.9fr;">
+        <div class="field">
+          <label>自動飛輪開關</label>
+          <div style="margin-top:4px;display:flex;flex-direction:column;gap:3px;font-size:12px;">
+            <label style="display:flex;align-items:center;gap:5px;"><input type="checkbox" id="fwAutoHarvestChk" checked /> 📸 自動採樣 + Teacher 標註</label>
+            <label style="display:flex;align-items:center;gap:5px;"><input type="checkbox" id="fwDynFewShotChk" checked /> 🎯 動態 DINOv2 Few-Shot</label>
+          </div>
+        </div>
+        <div class="field"><label>採樣間隔(秒)</label><input type="number" id="fwIntervalSec" min="15" max="600" step="5" value="45" /></div>
+        <div class="field"><label>多樣性去重門檻</label><input type="number" id="fwDivTh" min="0.70" max="0.98" step="0.02" value="0.88" /></div>
+        <div class="field"><label>自動入庫門檻</label><input type="number" id="fwAutoApproveTh" min="0.65" max="0.99" step="0.02" value="0.90" /></div>
+        <div class="field"><label>每日 Teacher 上限(0=不限)</label><input type="number" id="fwDailyCap" min="0" max="500" step="5" value="40" /></div>
+        <div class="field"><label>Few-Shot 注入數(0-2)</label><input type="number" id="fwMaxFewShot" min="0" max="2" step="1" value="1" /></div>
+      </div>
+      <div class="meta" id="flywheelMsg" style="margin-top:4px;color:#7ef5b5;"></div>
+      <div id="flywheelEvents" style="margin-top:6px;display:flex;flex-direction:column;gap:3px;max-height:90px;overflow-y:auto;"></div>
     </div>
-    <div class="sample-grid" id="sampleGrid"><div class="empty">暫無標準範例。喺「即時觀察日誌」見到 WoW 紀錄時撳「✏️ 修正 / 存為範例」即可新增！</div></div>
+
+    <div class="panel" style="margin-bottom:14px;border-color:rgba(245,196,81,0.35);">
+      <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+        <strong style="font-size:14px;">🟡 待審核 Teacher 草稿 <span class="meta" id="draftsCountBadge">(0)</span></strong>
+        <span class="meta">信心 ≥ 90% 已自動入庫；50%–89% 會先放喺呢度等你掃一眼按確認</span>
+      </div>
+      <div class="sample-grid" id="draftsGrid"><div class="empty">暫無待審核草稿。照常打《異環》或 WoW 就會自動採樣並送交雲端 Teacher 標註！</div></div>
+    </div>
+
+    <div class="panel">
+      <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+        <strong style="font-size:14px;">✅ 已驗證標準範例（自動驅動 Few-Shot ＆ 同步寫入 LoRA JSONL）</strong>
+      </div>
+      <div class="sample-grid" id="sampleGrid"><div class="empty">暫無標準範例。打開自動飛輪照常打機，或喺「即時觀察日誌」撳「🤖 送交 Teacher 標註」即可累積！</div></div>
+    </div>
   </div>
 
   <!-- CORRECTION MODAL -->
@@ -719,8 +772,11 @@ DEBUG_HTML = """<!DOCTYPE html>
         const ocrBox = ocrEntries.length
           ? `<div class="ev" style="border-left-color:#4bd7f5;background:rgba(75,215,245,0.08);color:#b7ecff;">🔤 4K OCR (${esc(it.wow_ocr_ms || 0)}ms)：${ocrEntries.map(([k, v]) => `[${esc(k)}] ${esc(v)}`).join(' ｜ ')}</div>`
           : '';
+        const teacherBtn = it.frame_id
+          ? `<button type="button" onclick="sendFrameToTeacher(${origIdx})" style="font-size:11px;padding:3px 8px;" title="把此幀送交雲端 Gemini 4 Teacher 標註並加入 Stage B 訓練集">🤖 Teacher 標註</button>`
+          : '';
         const correctBtn = it.frame_id
-          ? `<button type="button" onclick="openCorrectModal(${origIdx})" style="margin-left:auto;">✏️ 修正 / 存為 WoW 範例</button>`
+          ? `<div class="row" style="margin-left:auto;gap:6px;">${teacherBtn}${it.wow_state ? `<button type="button" onclick="openCorrectModal(${origIdx})">✏️ 修正 WoW 範例</button>` : ''}</div>`
           : '';
         const scoutBadge = it.kind === 'proactive' && it.scout_event
           ? `<span class="badge b-trigger">⚡ 由 STREAM 觸發: ${esc(it.scout_event)} (${esc(it.scout_ms || 0)}ms · ${esc(it.scout_mode || '')})</span>`
@@ -754,13 +810,16 @@ DEBUG_HTML = """<!DOCTYPE html>
         const [stRes, lgRes] = await Promise.all([fetch('/v1/vision/status'), fetch('/v1/vision/logs')]);
         const st = await stRes.json();
         const lg = await lgRes.json();
-        statusLine.textContent = `Model: ${st.model} | Backend: ${st.captureBackend} | Crop: ${st.cropMode} | Ollama: ${st.online ? 'ONLINE' : 'OFFLINE'} | Stream: ${st.streamActive ? 'ON (' + st.streamMode + ')' : 'STANDBY'} | Atlas: ${st.atlasEntitiesCount ?? 0} | WoW Samples: ${st.wowSamplesCount ?? 0}`;
+        statusLine.textContent = `Model: ${st.model} | Backend: ${st.captureBackend} | Crop: ${st.cropMode} | Ollama: ${st.online ? 'ONLINE' : 'OFFLINE'} | Stream: ${st.streamActive ? 'ON (' + st.streamMode + ')' : 'STANDBY'} | Atlas: ${st.atlasEntitiesCount ?? 0} (${st.atlasBackend || 'cv'}) | Flywheel Samples: ${st.multiSamplesCount ?? 0} (Drafts: ${st.multiDraftsCount ?? 0})`;
         if (previewChk.checked) previewImg.src = '/v1/vision/latest-frame?t=' + Date.now();
         if (document.getElementById('tab-stream').classList.contains('active')) {
           loadStreamStatus(false);
         }
         if (document.getElementById('tab-game-atlas').classList.contains('active') && currentAtlasProfile) {
           loadAtlasCandidates(currentAtlasProfile.id);
+        }
+        if (document.getElementById('tab-wow-samples').classList.contains('active')) {
+          loadSamples(false);
         }
         latestLogs = lg.logs || [];
         const c = lg.counts || {};
@@ -1290,21 +1349,125 @@ DEBUG_HTML = """<!DOCTYPE html>
       }
     };
 
-    async function loadSamples() {
-      const res = await fetch('/v1/vision/wow/samples');
+    window.sendFrameToTeacher = async (idx) => {
+      const it = latestLogs[idx];
+      if (!it || !it.frame_id) return;
+      const gid = it.wow_version
+        ? ('wow-' + it.wow_version)
+        : ((it.game_atlas && it.game_atlas.game_id) || 'general');
+      const gname = it.wow_version
+        ? ('魔獸世界 (' + it.wow_version + ')')
+        : ((it.game_atlas && it.game_atlas.display_name) || it.hint_matched || it.app_title || gid);
+      const res = await fetch('/v1/vision/samples/teacher-now', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          frame_id: it.frame_id,
+          game_id: gid,
+          game_name: gname,
+          ground_truth_hints: (it.visible_evidence || []).join(' ｜ '),
+          student_draft: it.summary || '',
+        }),
+      });
       const data = await res.json();
+      if (data.ok) {
+        alert('✅ 已排入雲端 Gemini 4 Teacher 標註！完成後會自動入庫或顯示喺「📚 多遊戲範例庫」分頁。');
+      } else {
+        alert('⚠️ 排入失敗：' + (data.error || 'unknown'));
+      }
+    };
+
+    async function loadSamples(syncInputs = true) {
+      const filterEl = document.getElementById('samplesGameFilter');
+      const selectedGame = filterEl ? filterEl.value : 'all';
+      const res = await fetch('/v1/vision/samples?game_id=' + encodeURIComponent(selectedGame));
+      const data = await res.json();
+      if (!data || !data.ok) return;
+
+      const cfg = data.config || {};
+      if (syncInputs) {
+        document.getElementById('fwAutoHarvestChk').checked = cfg.auto_harvest_enabled !== false && cfg.auto_teacher_label !== false;
+        document.getElementById('fwDynFewShotChk').checked = cfg.use_dynamic_few_shot !== false;
+        document.getElementById('fwIntervalSec').value = String(cfg.harvest_interval_sec ?? 45);
+        document.getElementById('fwDivTh').value = String(cfg.diversity_sim_threshold ?? 0.88);
+        document.getElementById('fwAutoApproveTh').value = String(cfg.auto_approve_threshold ?? 0.90);
+        document.getElementById('fwDailyCap').value = String(cfg.daily_teacher_cap ?? 40);
+        document.getElementById('fwMaxFewShot').value = String(cfg.max_few_shot ?? 1);
+      }
+
+      const total = data.total_samples || 0;
+      const pct = Math.min(100, Math.round((total / 200) * 100));
+      document.getElementById('loraProgressLabel').textContent = `Stage C LoRA 訓練就緒進度：${total} / 200 筆（${pct}%）`;
+      document.getElementById('loraProgressBar').style.width = pct + '%';
+      const capLabel = cfg.daily_teacher_cap === 0 ? '不限' : String(cfg.daily_teacher_cap ?? 40);
+      document.getElementById('flywheelLiveMeta').textContent =
+        `今日 Teacher：${data.daily_teacher_used || 0}/${capLabel} ｜ 排隊中：${data.pending_jobs || 0} ｜ 標註中：${data.inflight_jobs || 0}`;
+      document.getElementById('samplesMetaLine').textContent =
+        `LoRA JSONL（可直接給 LLaMA-Factory / Unsloth 訓練）：${data.dataset_path || ''}`;
+
+      const byGame = data.by_game || {};
+      document.getElementById('samplesByGameChips').innerHTML = Object.keys(byGame).length
+        ? Object.entries(byGame).map(([g, n]) => `<span class="wchip zone">🎮 ${esc(g)}: ${n} 筆</span>`).join('')
+        : '<span class="meta">尚未累積多遊戲樣本</span>';
+
+      // Keep game filter options synced with discovered games
+      if (filterEl) {
+        const existingOpts = new Set(Array.from(filterEl.options).map(o => o.value));
+        for (const g of Object.keys(byGame)) {
+          if (!existingOpts.has(g)) {
+            const opt = document.createElement('option');
+            opt.value = g;
+            opt.textContent = g;
+            filterEl.appendChild(opt);
+          }
+        }
+      }
+
+      const evs = data.recent_events || [];
+      document.getElementById('flywheelEvents').innerHTML = evs.slice(0, 6).map(e =>
+        `<div class="meta" style="font-size:11.5px;color:#b8c7ea;">[${esc(e.ts)}] ${esc(e.detail || e.status)}</div>`
+      ).join('');
+
+      const drafts = data.drafts || [];
+      document.getElementById('draftsCountBadge').textContent = `(${drafts.length})`;
+      const dGrid = document.getElementById('draftsGrid');
+      if (!drafts.length) {
+        dGrid.innerHTML = '<div class="empty">暫無待審核草稿（信心 ≥ 90% 已自動入庫）。</div>';
+      } else {
+        dGrid.innerHTML = drafts.map(d => {
+          const gt = d.ground_truth || {};
+          const confPct = Math.round((d.confidence || 0) * 100);
+          return `<div class="sample-card" style="border-color:#6b5c2c;background:rgba(245,196,81,0.05);">
+            <div class="row" style="justify-content:space-between;margin:0;">
+              <div class="row" style="margin:0;">
+                <span class="badge b-wow">${esc(d.game_name || d.game_id)}</span>
+                <span class="badge b-trigger">${esc(d.scene_type)} · ${confPct}%</span>
+              </div>
+              <div class="row" style="margin:0;">
+                <button type="button" class="primary" onclick="approveDraftSample('${esc(d.id)}')">✅ 確認入庫</button>
+                <button type="button" class="danger" onclick="dismissDraftSample('${esc(d.id)}')">✕</button>
+              </div>
+            </div>
+            <img src="/v1/vision/samples/draft-image/${encodeURIComponent(d.id)}?t=${Date.now()}" alt="draft" />
+            ${d.correction_note ? `<div class="meta" style="color:#ffd479;">💡 Teacher 修正重點：${esc(d.correction_note)}</div>` : ''}
+            <textarea id="draftSum_${esc(d.id)}" rows="2" style="width:100%;background:#0b0e19;color:#eef2ff;border:1px solid #2b3452;border-radius:6px;padding:6px;font-size:12px;">${esc(gt.summary || '')}</textarea>
+            <pre class="sample-json" style="max-height:110px;">${esc(JSON.stringify(gt, null, 2))}</pre>
+          </div>`;
+        }).join('');
+      }
+
       const list = data.samples || [];
-      document.getElementById('samplesMetaLine').textContent = `累積標準範例：${list.length} 筆 ｜ LoRA JSONL：${data.dataset_path || ''}`;
       const grid = document.getElementById('sampleGrid');
       if (!list.length) {
-        grid.innerHTML = '<div class="empty">暫無標準範例。喺「即時觀察日誌」見到 WoW 紀錄時撳「✏️ 修正 / 存為範例」即可新增！</div>';
+        grid.innerHTML = '<div class="empty">此篩選下暫無標準範例。照常打《異環》或 WoW 就會自動採樣並標註入庫！</div>';
         return;
       }
       grid.innerHTML = list.map(s => `<div class="sample-card">
         <div class="row" style="justify-content:space-between;margin:0;">
           <div class="row" style="margin:0;">
-            <span class="badge b-wow">WoW ${esc((s.wow_version || '').toUpperCase())}</span>
-            ${s.pinned ? '<span class="badge b-ok">📌 Few-Shot 優先</span>' : '<span class="badge b-skipped_static">一般</span>'}
+            <span class="badge b-wow">${esc(s.game_name || s.game_id)}</span>
+            <span class="badge b-quiet">${esc(s.scene_type || 'other')} · ${esc(s.source || 'manual')}</span>
+            ${s.pinned ? '<span class="badge b-ok">📌 Few-Shot 優先</span>' : ''}
             <span class="meta">${esc(s.ts)}</span>
           </div>
           <div class="row" style="margin:0;">
@@ -1312,23 +1475,62 @@ DEBUG_HTML = """<!DOCTYPE html>
             <button type="button" class="danger" onclick="deleteSample('${esc(s.id)}')">🗑️</button>
           </div>
         </div>
-        <img src="/v1/vision/wow/sample-image/${encodeURIComponent(s.id)}?t=${Date.now()}" alt="sample" />
+        <img src="/v1/vision/samples/image/${encodeURIComponent(s.id)}?t=${Date.now()}" alt="sample" />
+        ${s.note ? `<div class="meta" style="color:#9de8ff;">📝 ${esc(s.note)}</div>` : ''}
         <pre class="sample-json">${esc(JSON.stringify(s.ground_truth, null, 2))}</pre>
       </div>`).join('');
     }
+    window.approveDraftSample = async (id) => {
+      const sumEl = document.getElementById('draftSum_' + id);
+      await fetch('/v1/vision/samples/drafts/approve', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ draft_id: id, overrides: { summary: sumEl ? sumEl.value.trim() : undefined } })
+      });
+      loadSamples(false);
+    };
+    window.dismissDraftSample = async (id) => {
+      await fetch('/v1/vision/samples/drafts/dismiss', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ draft_id: id })
+      });
+      loadSamples(false);
+    };
     window.togglePinSample = async (id, pinned) => {
-      await fetch('/v1/vision/wow/samples/pin', {
+      await fetch('/v1/vision/samples/pin', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id, pinned })
       });
-      loadSamples();
+      loadSamples(false);
     };
     window.deleteSample = async (id) => {
-      await fetch('/v1/vision/wow/samples/delete', {
+      await fetch('/v1/vision/samples/delete', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id })
       });
-      loadSamples();
+      loadSamples(false);
+    };
+
+    document.getElementById('samplesGameFilter').onchange = () => loadSamples(false);
+    document.getElementById('saveFlywheelCfgBtn').onclick = async () => {
+      const on = document.getElementById('fwAutoHarvestChk').checked;
+      const cap = parseInt(document.getElementById('fwDailyCap').value, 10);
+      const res = await fetch('/v1/vision/samples/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          auto_harvest_enabled: on,
+          auto_teacher_label: on,
+          use_dynamic_few_shot: document.getElementById('fwDynFewShotChk').checked,
+          harvest_interval_sec: parseInt(document.getElementById('fwIntervalSec').value, 10) || 45,
+          diversity_sim_threshold: parseFloat(document.getElementById('fwDivTh').value) || 0.88,
+          auto_approve_threshold: parseFloat(document.getElementById('fwAutoApproveTh').value) || 0.90,
+          daily_teacher_cap: Number.isFinite(cap) && cap >= 0 ? cap : 40,
+          max_few_shot: parseInt(document.getElementById('fwMaxFewShot').value, 10) || 0,
+        }),
+      });
+      const data = await res.json();
+      document.getElementById('flywheelMsg').textContent = data.ok ? '✅ 已儲存多遊戲訓練飛輪設定！' : '⚠️ 儲存失敗';
+      loadSamples(true);
     };
 
     // ---------- GEMINIPETBRIDGE LIVE DETECTOR ----------
@@ -1656,8 +1858,9 @@ DEBUG_HTML = """<!DOCTYPE html>
           ? currentAtlasProfile.daily_cloud_cap
           : 150;
         const capLabel = rawCap === 0 ? '不限' : String(rawCap);
+        const backendTag = data.backend === 'dinov2_small+cv_elliptical' ? '🧠 DINOv2-small + OpenCV' : '📐 OpenCV';
         document.getElementById('atlasAutoMeta').textContent =
-          `今日雲端：${data.daily_cloud_used || 0}/${capLabel} ｜ 排隊中：${data.pending_jobs || 0} ｜ 處理中：${data.inflight_jobs || 0}`;
+          `${backendTag} ｜ 今日雲端：${data.daily_cloud_used || 0}/${capLabel} ｜ 排隊中：${data.pending_jobs || 0} ｜ 處理中：${data.inflight_jobs || 0}`;
 
         const pList = document.getElementById('atlasPendingList');
         if (!cands.length) {

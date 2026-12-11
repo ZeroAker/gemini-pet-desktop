@@ -33,6 +33,7 @@ from vision.game_atlas import (
     merge_atlas_into_parsed,
     summarize_atlas_for_log,
 )
+from vision.game_samples import GameSampleStore
 from vision.privacy import evaluate_privacy
 from vision.stream_watcher import StreamConfigStore, StreamWatcher
 from vision.vlm_client import LocalVlmClient, get_default_vlm_prompts_dict, normalize_vlm_prompts
@@ -95,6 +96,7 @@ class VisionServiceContext:
         self.wow_samples = WowGoldenSampleStore(self.workspace_dir)
         self.wow_ocr = WinRtOcrWorker()
         self.game_atlas = GameAtlasStore(self.workspace_dir)
+        self.game_samples = GameSampleStore(self.workspace_dir, neural_embedder=self.game_atlas.neural_embedder)
         self.stream_config = StreamConfigStore(self.workspace_dir)
         self.capturer = GpuScreenCapturer(self.settings.capture)
         self.vlm = LocalVlmClient(self.settings.vlm)
@@ -770,6 +772,12 @@ class VisionServiceContext:
                     game_id_override=atlas_profile["id"],
                     ocr_worker=self.wow_ocr,
                 )
+            dyn_few_shots = (
+                self.game_samples.select_dynamic_few_shot(atlas_profile["id"], img.raw_bgr)
+                if (atlas_profile and img.raw_bgr is not None)
+                else []
+            )
+            wow_few_shot_count = len(dyn_few_shots)
             parsed, vlm_ms = self.vlm.analyze_capture(
                 img.jpeg_b64,
                 decision.foreground_title,
@@ -778,6 +786,7 @@ class VisionServiceContext:
                 process_name=decision.foreground_process,
                 focus_prompt=app_hint.focus_prompt if app_hint else "",
                 atlas_prompt_block=str(atlas_res.get("prompt_block") or "") if atlas_res else "",
+                few_shot_samples=dyn_few_shots,
                 extra_tags=app_hint.tags if app_hint else None,
                 vlm_prompts=self.get_active_vlm_prompts(body.get("vlm_prompts")),
                 ollama_url=str(body.get("ollama_url") or "") or None,
@@ -1012,6 +1021,12 @@ class VisionServiceContext:
                     game_id_override=atlas_profile["id"],
                     ocr_worker=self.wow_ocr,
                 )
+            dyn_few_shots = (
+                self.game_samples.select_dynamic_few_shot(atlas_profile["id"], img.raw_bgr)
+                if (atlas_profile and img.raw_bgr is not None)
+                else []
+            )
+            wow_few_shot_count = len(dyn_few_shots)
             parsed, vlm_ms = self.vlm.analyze_proactive(
                 img.jpeg_b64,
                 decision.foreground_title,
@@ -1020,6 +1035,7 @@ class VisionServiceContext:
                 process_name=decision.foreground_process,
                 focus_prompt=app_hint.focus_prompt if app_hint else "",
                 atlas_prompt_block=str(atlas_res.get("prompt_block") or "") if atlas_res else "",
+                few_shot_samples=dyn_few_shots,
                 extra_tags=app_hint.tags if app_hint else None,
                 vlm_prompts=self.get_active_vlm_prompts(body.get("vlm_prompts")),
                 ollama_url=str(body.get("ollama_url") or "") or None,
@@ -1250,6 +1266,27 @@ def make_handler(ctx: VisionServiceContext, server_ref: list[ThreadingHTTPServer
                     return
                 self._send_jpeg(raw)
                 return
+            if path_only == "/v1/vision/samples":
+                qs = parse_qs(query_str)
+                gid = str((qs.get("game_id") or [""])[0]).strip()
+                self._send_json(200, ctx.game_samples.get_summary(gid))
+                return
+            if path_only.startswith("/v1/vision/samples/image/"):
+                sid = path_only[len("/v1/vision/samples/image/") :].strip()
+                raw = ctx.game_samples.get_image_bytes(sid, is_draft=False)
+                if not raw:
+                    self._send_json(404, {"ok": False, "error": "Sample image not found"})
+                    return
+                self._send_jpeg(raw)
+                return
+            if path_only.startswith("/v1/vision/samples/draft-image/"):
+                did = path_only[len("/v1/vision/samples/draft-image/") :].strip()
+                raw = ctx.game_samples.get_image_bytes(did, is_draft=True)
+                if not raw:
+                    self._send_json(404, {"ok": False, "error": "Draft image not found"})
+                    return
+                self._send_jpeg(raw)
+                return
             if path_only == "/v1/vision/wow/profile":
                 self._send_json(
                     200,
@@ -1300,6 +1337,9 @@ def make_handler(ctx: VisionServiceContext, server_ref: list[ThreadingHTTPServer
                 status["cropMode"] = ctx.settings.capture.crop_mode
                 status["wowSamplesCount"] = len(ctx.wow_samples.list_samples())
                 status["atlasEntitiesCount"] = sum(p.get("entity_count", 0) for p in ctx.game_atlas.list_profiles_summary())
+                status["atlasBackend"] = ctx.game_atlas.neural_embedder.backend_name
+                status["multiSamplesCount"] = len(ctx.game_samples.list_samples())
+                status["multiDraftsCount"] = len(ctx.game_samples.load_drafts())
                 status["streamActive"] = stream_st["active"]
                 status["streamMode"] = stream_st["config"]["stage1_mode"]
                 status["ok"] = True
@@ -1352,12 +1392,74 @@ def make_handler(ctx: VisionServiceContext, server_ref: list[ThreadingHTTPServer
                 elif path_only == "/v1/vision/atlas/trigger-auto-cal":
                     self._send_json(200, ctx.handle_atlas_trigger_auto_cal(body))
                 elif path_only == "/v1/vision/atlas/jobs/pop":
-                    job = ctx.game_atlas.pop_next_job()
+                    job = ctx.game_atlas.pop_next_job() or ctx.game_samples.pop_next_job()
                     self._send_json(200, {"ok": True, "job": job})
                 elif path_only == "/v1/vision/atlas/jobs/complete":
                     jid = str(body.get("job_id") or "").strip()
                     res_obj = body.get("result") if isinstance(body.get("result"), dict) else {}
-                    self._send_json(200, ctx.game_atlas.complete_job(jid, res_obj))
+                    if jid.startswith("job_lbl_"):
+                        self._send_json(200, ctx.game_samples.complete_job(jid, res_obj))
+                    else:
+                        self._send_json(200, ctx.game_atlas.complete_job(jid, res_obj))
+                elif path_only == "/v1/vision/samples/config":
+                    saved_cfg = ctx.game_samples.save_config(body)
+                    self._send_json(200, {"ok": True, "config": saved_cfg})
+                elif path_only == "/v1/vision/samples/save":
+                    frame_id = str(body.get("frame_id") or "").strip()
+                    cached = ctx.get_cached_frame(frame_id)
+                    if not cached:
+                        self._send_json(404, {"ok": False, "error": "找不到該快取截圖，請重新截圖"})
+                        return
+                    raw_bgr = ctx._decode_cached_raw_bgr(cached)
+                    gid = str(body.get("game_id") or "general").strip()
+                    gname = str(body.get("game_name") or cached.get("app_title") or gid).strip()
+                    gt = body.get("ground_truth") if isinstance(body.get("ground_truth"), dict) else {}
+                    saved_s = ctx.game_samples.save_sample(
+                        game_id=gid,
+                        game_name=gname,
+                        ground_truth=gt,
+                        bgr=raw_bgr,
+                        scene_type=str(body.get("scene_type") or "other"),
+                        source="manual",
+                        pinned=bool(body.get("pinned", True)),
+                        note=str(body.get("note") or ""),
+                    )
+                    self._send_json(200, {"ok": True, "sample": saved_s, "dataset_path": str(ctx.game_samples.dataset_path)})
+                elif path_only == "/v1/vision/samples/teacher-now":
+                    frame_id = str(body.get("frame_id") or "").strip()
+                    cached = ctx.get_cached_frame(frame_id)
+                    if not cached:
+                        self._send_json(404, {"ok": False, "error": "找不到該快取截圖"})
+                        return
+                    raw_bgr = ctx._decode_cached_raw_bgr(cached)
+                    if raw_bgr is None:
+                        self._send_json(400, {"ok": False, "error": "無法解碼截圖"})
+                        return
+                    gid = str(body.get("game_id") or "general").strip()
+                    gname = str(body.get("game_name") or cached.get("app_title") or gid).strip()
+                    queued = ctx.game_samples.maybe_harvest_frame(
+                        game_id=gid,
+                        game_name=gname,
+                        raw_bgr=raw_bgr,
+                        ground_truth_hints=str(body.get("ground_truth_hints") or ""),
+                        student_draft=str(body.get("student_draft") or ""),
+                        force=True,
+                    )
+                    self._send_json(200, {"ok": bool(queued), "queued": queued})
+                elif path_only == "/v1/vision/samples/pin":
+                    sid = str(body.get("id") or "").strip()
+                    upd = ctx.game_samples.toggle_pin(sid, bool(body.get("pinned", False)))
+                    self._send_json(200, {"ok": bool(upd), "sample": upd})
+                elif path_only == "/v1/vision/samples/delete":
+                    sid = str(body.get("id") or "").strip()
+                    self._send_json(200, {"ok": ctx.game_samples.delete_sample(sid)})
+                elif path_only == "/v1/vision/samples/drafts/approve":
+                    did = str(body.get("draft_id") or "").strip()
+                    ov = body.get("overrides") if isinstance(body.get("overrides"), dict) else None
+                    self._send_json(200, ctx.game_samples.approve_draft(did, ov))
+                elif path_only == "/v1/vision/samples/drafts/dismiss":
+                    did = str(body.get("draft_id") or "").strip()
+                    self._send_json(200, {"ok": ctx.game_samples.dismiss_draft(did)})
                 elif path_only == "/v1/vision/atlas/candidates/approve":
                     gid = str(body.get("game_id") or "").strip()
                     cid = str(body.get("candidate_id") or "").strip()
