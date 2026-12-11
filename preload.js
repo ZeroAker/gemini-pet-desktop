@@ -46,6 +46,8 @@ contextBridge.exposeInMainWorld('electronPet', {
   generateLocalScreenReaction: (payload) => ipcRenderer.invoke('vision:local-react', payload || {}),
   onProactiveVisionCandidate: (cb) => subscribeChannel('vision:proactive-candidate', cb),
   onVisionConfigUpdated: (cb) => subscribeChannel('vision:config-updated', cb),
+  onAtlasJob: (cb) => subscribeChannel('vision:atlas-job', cb),
+  completeAtlasJob: (jobId, result) => ipcRenderer.invoke('vision:atlas-job-complete', { jobId, result }),
   ...(DESKTOP_CONTROL_ENABLED
     ? {
         executeDesktopActions: (actions) => ipcRenderer.invoke('actions:execute', actions),

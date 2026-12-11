@@ -93,7 +93,7 @@ app_hints:
       - "3) SURVIVAL & PARTY (left party/raid frames, lower-center player frame, supply icons): solo vs group/raid, low HP/mana, grayscale ghost/death/corpse run ('釋放靈魂') or wipe, and 0-count consumables."
       - "4) HIGHLIGHTS (lower-right '即時輸出傷害'/'造成治療' meters, popups, lower-left chat): player's DPS/heal rank if readable, level-up, epic loot or Need/Greed roll windows ('需求'/'貪婪'), achievement/Great Vault popups, quest objectives, or notable party/raid alerts. NEVER transcribe private whispers."
 
-  - match_process: ["htgame.exe"]
+  - match_process: ["nteglobalgame.exe", "htgame.exe"]
     display_name: "異環 (Neverness to Everness / NTE)"
     tags: ["nte", "異環", "action-rpg"]
     focus_prompt: >

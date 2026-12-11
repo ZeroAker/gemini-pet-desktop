@@ -105,7 +105,7 @@ const DEFAULT_APP_HINTS = Object.freeze([
     ],
   },
   {
-    match_process: ['htgame.exe'],
+    match_process: ['nteglobalgame.exe', 'htgame.exe'],
     display_name: '異環 (Neverness to Everness / NTE)',
     tags: ['nte', '異環', 'action-rpg'],
     focus_prompt:
@@ -1645,6 +1645,27 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow, docum
     return streamWatcherActiveFlag;
   }
 
+  async function popAtlasJob() {
+    const healthy = await gpuSidecar.isHealthy(400);
+    if (!healthy) return null;
+    const res = await gpuSidecar.postJson('/v1/vision/atlas/jobs/pop', {}, 2500);
+    if (res && res.ok && res.job && res.job.job_id) {
+      return res.job;
+    }
+    return null;
+  }
+
+  async function completeAtlasJob(jobId, result) {
+    if (!jobId) return { ok: false, error: 'Missing jobId' };
+    const healthy = await gpuSidecar.isHealthy(600);
+    if (!healthy) return { ok: false, error: 'GPU Vision Sidecar 未啟動' };
+    return gpuSidecar.postJson(
+      '/v1/vision/atlas/jobs/complete',
+      { job_id: String(jobId), result: result && typeof result === 'object' ? result : {} },
+      6000
+    );
+  }
+
   // Ensure local vision-app-hints.json exists on startup & pre-warm GPU Vision Sidecar if enabled
   try {
     const startupCfg = getVisionConfig();
@@ -1671,6 +1692,8 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow, docum
     syncStreamWatcher,
     pollStreamEvent,
     isStreamWatcherActive,
+    popAtlasJob,
+    completeAtlasJob,
     stop,
   };
 }

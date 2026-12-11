@@ -107,6 +107,7 @@ DEBUG_HTML = """<!DOCTYPE html>
   <div class="tabs">
     <button class="tab-btn active" data-tab="logs">📋 即時觀察日誌</button>
     <button class="tab-btn" data-tab="stream">📡 串流快篩監控 (Stage 1→2)</button>
+    <button class="tab-btn" data-tab="game-atlas">🎮 遊戲圖鑑 & 物件認知 (Atlas)</button>
     <button class="tab-btn" data-tab="wow-cal">🔌 WoW Bridge & ROI 校準</button>
     <button class="tab-btn" data-tab="wow-samples">📚 標準範例庫（Few-Shot / LoRA）</button>
   </div>
@@ -291,6 +292,130 @@ DEBUG_HTML = """<!DOCTYPE html>
           <div id="partyDebugWrap" style="display:none;margin-top:8px;">
             <div class="meta" style="margin-bottom:4px;">🔍 [PARTY] 色塊放大核對圖（逐格編號 #1..#N）：</div>
             <img id="partyDebugImg" style="max-width:720px;width:100%;border-radius:8px;border:1px solid rgba(80,255,160,0.4);" />
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- TAB: GAME VISUAL ATLAS -->
+  <div class="tab-pane" id="tab-game-atlas">
+    <div class="panel" style="margin-bottom:14px;border-color:rgba(124,111,247,0.45);background:linear-gradient(135deg,rgba(124,111,247,0.12),rgba(18,22,36,0.92));">
+      <div class="row" style="justify-content:space-between;align-items:center;">
+        <div>
+          <strong style="font-size:15px;">🎮 通用遊戲視覺圖鑑 & 物件認知（Visual Atlas + 知識卡）</strong>
+          <div class="meta">以純本機 OpenCV 視覺特徵比對（&lt;5ms、免重訓模型）精準認出《異環》等遊戲嘅操作角色／隊伍／Boss／物件，並自動將準確名稱與角色設定注入 VLM 同廣東話反應！</div>
+        </div>
+        <div class="row">
+          <select id="atlasGameSelect" style="min-width:220px;background:#0b0e19;color:#eef2ff;border:1px solid #2b3452;border-radius:8px;padding:6px 10px;font-size:13px;"></select>
+          <button type="button" id="atlasNewGameBtn">➕ 新增遊戲</button>
+          <button type="button" class="primary" id="atlasSaveProfileBtn">💾 儲存遊戲設定 & ROI</button>
+        </div>
+      </div>
+      <div class="field-row" style="margin-top:10px;grid-template-columns:1.1fr 1.1fr 1fr 0.7fr 0.7fr 0.7fr 0.8fr;">
+        <div class="field"><label>遊戲顯示名稱</label><input type="text" id="atlasDispName" placeholder="異環 (Neverness to Everness)" /></div>
+        <div class="field"><label>匹配進程（逗號分隔）</label><input type="text" id="atlasProcs" placeholder="nteglobalgame.exe, htgame.exe" /></div>
+        <div class="field"><label>匹配標題關鍵字</label><input type="text" id="atlasTitles" placeholder="異環, neverness" /></div>
+        <div class="field"><label>本機比對門檻</label><input type="number" id="atlasThreshold" min="0.45" max="0.95" step="0.02" value="0.68" /></div>
+        <div class="field"><label>自動入庫門檻(2A)</label><input type="number" id="atlasAutoEnrollTh" min="0.55" max="0.98" step="0.02" value="0.85" /></div>
+        <div class="field"><label>每日雲端上限</label><input type="number" id="atlasDailyCap" min="1" max="200" step="1" value="25" /></div>
+        <div class="field">
+          <label>開關</label>
+          <div style="margin-top:4px;display:flex;flex-direction:column;gap:3px;font-size:12px;">
+            <label style="display:flex;align-items:center;gap:5px;"><input type="checkbox" id="atlasEnabledChk" checked /> 啟用圖鑑</label>
+            <label style="display:flex;align-items:center;gap:5px;"><input type="checkbox" id="atlasAutoLearnChk" checked /> 🤖 自動學習</label>
+          </div>
+        </div>
+      </div>
+      <div class="meta" id="atlasProfileMsg" style="margin-top:4px;color:#7ef5b5;"></div>
+    </div>
+
+    <div class="grid-2" style="grid-template-columns:1.25fr 0.95fr;">
+      <!-- LEFT: LIVE CALIBRATION CANVAS & ONE-CLICK REGISTER -->
+      <div class="panel">
+        <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+          <strong style="font-size:14px;">📐 步驟 1：擷取遊戲畫面 → 框選 ROI 或擷取角色頭像</strong>
+          <div class="row">
+            <button type="button" class="primary" id="atlasCaptureDelayBtn">⏱️ 3 秒後擷取（切入遊戲用）</button>
+            <button type="button" id="atlasCaptureNowBtn">📸 立即擷取</button>
+            <button type="button" id="atlasAutoCalBtn" title="將目前截圖交給雲端 Gemini Vision 自動框選所有 HUD 槽位">🤖 雲端自動框選 HUD</button>
+            <button type="button" id="atlasTestMatchBtn">🧪 即時測試辨識</button>
+          </div>
+        </div>
+        <div class="meta" id="atlasCaptureInfo" style="margin-bottom:8px;">提示：點「⏱️ 3 秒後擷取」後立即 Alt+Tab 切入《異環》遊戲畫面，返嚟即可直接喺截圖上拖曳框選角色頭像與 HUD 區域。</div>
+
+        <div class="slot-btns" id="atlasSlotBtns" style="margin-bottom:8px;"></div>
+        <div class="row" style="margin-bottom:8px;justify-content:space-between;">
+          <span class="meta" id="atlasActiveSlotHint">選擇一個槽位並喺下方截圖拖曳框選</span>
+          <button type="button" id="atlasClearSlotBtn" style="font-size:11px;padding:4px 8px;">🧹 清除此 ROI</button>
+        </div>
+
+        <div class="canvas-wrap">
+          <canvas id="atlasCanvas" width="960" height="540"></canvas>
+        </div>
+
+        <div class="panel" style="margin-top:12px;background:#0e1220;border-color:#2c3658;">
+          <strong style="font-size:13px;">➕ 步驟 2：從目前截圖裁切並註冊角色／物件到圖鑑</strong>
+          <div class="meta" id="atlasCropBoxInfo" style="margin:4px 0 8px;">尚未選取裁切框（請先擷取畫面，點選已標定嘅 ROI 槽位或直接拖曳框選頭像）。</div>
+          <div class="field-row">
+            <div class="field"><label>角色／物件名稱（必填，同名會自動加多一張角度圖）</label><input type="text" id="atlasEntName" placeholder="例如：娜娜莉 / 薄荷 / 早霧" /></div>
+            <div class="field">
+              <label>類別</label>
+              <select id="atlasEntCategory">
+                <option value="character">character（角色）</option>
+                <option value="boss">boss（Boss）</option>
+                <option value="enemy">enemy（敵人）</option>
+                <option value="npc">npc（NPC）</option>
+                <option value="item">item（道具/裝備）</option>
+                <option value="vehicle">vehicle（載具）</option>
+                <option value="location">location（地點/地標）</option>
+                <option value="ui">ui（介面狀態）</option>
+              </select>
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field"><label>別名／英文名（選填，OCR 亦會自動匹配）</label><input type="text" id="atlasEntAliases" placeholder="例如：Nanally, 納納莉" /></div>
+            <div class="field"><label>關鍵字標籤（選填，逗號分隔）</label><input type="text" id="atlasEntTags" placeholder="例如：異環, 貓耳, 近戰" /></div>
+          </div>
+          <div class="field">
+            <label>角色／物件知識卡（Lore — 桌寵認到佢時會參考呢句講嘢）</label>
+            <textarea id="atlasEntLore" rows="2" placeholder="例如：紅髮貓耳少女，個性率直帶點傲嬌，擅長高速近戰輸出，係主人常用主力。"></textarea>
+          </div>
+          <div class="row" style="justify-content:space-between;margin-top:6px;">
+            <span class="meta" id="atlasSaveEntMsg" style="color:#7ef5b5;"></span>
+            <button type="button" class="primary" id="atlasAddEntBtn">📥 裁切並存入圖鑑</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- RIGHT: LIVE MATCH RESULT & REGISTERED ATLAS ENTRIES -->
+      <div style="display:flex;flex-direction:column;gap:12px;">
+        <div class="panel">
+          <div class="row" style="justify-content:space-between;margin-bottom:6px;">
+            <strong style="font-size:14px;">🤖 自動學習狀態 & 待確認候選 <span class="meta" id="atlasCandCount">(0)</span></strong>
+            <span class="meta" id="atlasAutoMeta">今日雲端：0</span>
+          </div>
+          <div id="atlasPendingList" style="display:flex;flex-direction:column;gap:8px;margin-bottom:8px;">
+            <div class="meta">暫無低信心待確認項目（≥85% 信心度會自動直接入庫）。</div>
+          </div>
+          <div id="atlasAutoEvents" style="display:flex;flex-direction:column;gap:4px;max-height:140px;overflow-y:auto;"></div>
+        </div>
+
+        <div class="panel">
+          <div class="row" style="justify-content:space-between;margin-bottom:6px;">
+            <strong style="font-size:14px;">🧪 即時辨識測試結果 (&lt;5ms)</strong>
+            <span class="meta" id="atlasTestTiming">-</span>
+          </div>
+          <div id="atlasTestResult" class="meta">擷取遊戲畫面並完成 ROI 標定後，點「🧪 即時測試辨識」即可睇到每個槽位嘅命中角色、相似度分數同注入 VLM 嘅 Ground Truth！</div>
+        </div>
+
+        <div class="panel" style="flex:1;">
+          <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+            <strong style="font-size:14px;">📚 已登錄角色／物件圖鑑 <span class="meta" id="atlasEntCount">(0)</span></strong>
+            <button type="button" id="atlasReloadBtn" style="font-size:11px;padding:4px 8px;">🔄 重新載入</button>
+          </div>
+          <div id="atlasEntriesList" style="display:flex;flex-direction:column;gap:10px;max-height:680px;overflow-y:auto;">
+            <div class="empty">此遊戲尚未登錄角色或物件圖鑑。</div>
           </div>
         </div>
       </div>
@@ -488,6 +613,7 @@ DEBUG_HTML = """<!DOCTYPE html>
         btn.classList.add('active');
         document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
         if (btn.dataset.tab === 'stream') loadStreamStatus(true);
+        if (btn.dataset.tab === 'game-atlas') loadAtlasProfiles();
         if (btn.dataset.tab === 'wow-cal') loadWowProfile();
         if (btn.dataset.tab === 'wow-samples') loadSamples();
       };
@@ -567,12 +693,24 @@ DEBUG_HTML = """<!DOCTYPE html>
           const t = ws.target_entity || {};
           wowChips = `<div class="wow-chips">
             <span class="wchip">🎬 ${esc(ws.scene_mode)}</span>
+            ${ws.telemetry_source === 'addon_bridge+vlm_visual' ? '<span class="wchip" style="border-color:#2ecc71;color:#8ff5b5;">🔌 Bridge + 👁️ 畫面雙軌</span>' : (ws.telemetry_source === 'addon_bridge' ? '<span class="wchip" style="border-color:#4bd7f5;color:#9de8ff;">🔌 Bridge 瞬發</span>' : '')}
             ${ws.zone_name ? `<span class="wchip zone">🗺️ ${esc(ws.zone_name)}</span>` : ''}
             <span class="wchip player">🧙‍♂️ 主人: ${esc(p.name || '(未讀到)')}${p.hp_pct >= 0 ? ' ' + p.hp_pct + '%' : ''} [${esc(p.status || 'unknown')}]</span>
             ${t.name ? `<span class="wchip target">🎯 目標(${esc(t.kind)}): ${esc(t.name)}${t.hp_pct >= 0 ? ' ' + t.hp_pct + '%' : ''}</span>` : '<span class="wchip">🎯 無目標</span>'}
-            ${(ws.party_count != null && ws.party_count >= 0) ? `<span class="wchip">👥 CV人數: ${ws.party_count}人 (${esc(ws.group_mode)})</span>` : (ws.group_mode && ws.group_mode !== 'unknown' ? `<span class="wchip">👥 ${esc(ws.group_mode)}</span>` : '')}
+            ${ws.visual_scene ? `<span class="wchip" style="border-color:#7c6ff7;color:#dcd6ff;">👁️ 畫面所見: ${esc(ws.visual_scene)}</span>` : ''}
+            ${(ws.party_count != null && ws.party_count >= 0) ? `<span class="wchip">👥 人數: ${ws.party_count}人 (${esc(ws.group_mode)})</span>` : (ws.group_mode && ws.group_mode !== 'unknown' ? `<span class="wchip">👥 ${esc(ws.group_mode)}</span>` : '')}
             ${(it.wow_roi_slots || []).length ? `<span class="wchip">📐 ROI: ${esc(it.wow_roi_slots.join(','))}</span>` : ''}
             ${it.wow_few_shot_count ? `<span class="wchip">📚 Few-Shot: ${it.wow_few_shot_count}</span>` : ''}
+          </div>`;
+        }
+        let atlasChips = '';
+        if (it.game_atlas && typeof it.game_atlas === 'object') {
+          const ga = it.game_atlas;
+          atlasChips = `<div class="wow-chips">
+            <span class="wchip" style="border-color:#7c6ff7;color:#dcd6ff;">🎮 圖鑑 (${esc(ga.elapsed_ms || 0)}ms)</span>
+            ${ga.active_char ? `<span class="wchip player">⭐ 操作角色: ${esc(ga.active_char)} (${Math.round((ga.active_score || 0) * 100)}%)</span>` : ''}
+            ${(ga.squad || []).length ? `<span class="wchip zone">👥 隊伍: ${esc(ga.squad.join('、'))}</span>` : ''}
+            ${(ga.others || []).length ? `<span class="wchip target">🎯 辨識物件: ${esc(ga.others.join('、'))}</span>` : ''}
           </div>`;
         }
         const ocrEntries = it.wow_ocr_texts && typeof it.wow_ocr_texts === 'object'
@@ -602,6 +740,7 @@ DEBUG_HTML = """<!DOCTYPE html>
           </div>
           <div class="app">${esc(it.app_title || '(無視窗標題)')}</div>
           ${wowChips}
+          ${atlasChips}
           ${ocrBox}
           ${evs}
           ${body}
@@ -615,10 +754,13 @@ DEBUG_HTML = """<!DOCTYPE html>
         const [stRes, lgRes] = await Promise.all([fetch('/v1/vision/status'), fetch('/v1/vision/logs')]);
         const st = await stRes.json();
         const lg = await lgRes.json();
-        statusLine.textContent = `Model: ${st.model} | Backend: ${st.captureBackend} | Crop: ${st.cropMode} | Ollama: ${st.online ? 'ONLINE' : 'OFFLINE'} | Stream: ${st.streamActive ? 'ON (' + st.streamMode + ')' : 'STANDBY'} | WoW Samples: ${st.wowSamplesCount ?? 0}`;
+        statusLine.textContent = `Model: ${st.model} | Backend: ${st.captureBackend} | Crop: ${st.cropMode} | Ollama: ${st.online ? 'ONLINE' : 'OFFLINE'} | Stream: ${st.streamActive ? 'ON (' + st.streamMode + ')' : 'STANDBY'} | Atlas: ${st.atlasEntitiesCount ?? 0} | WoW Samples: ${st.wowSamplesCount ?? 0}`;
         if (previewChk.checked) previewImg.src = '/v1/vision/latest-frame?t=' + Date.now();
         if (document.getElementById('tab-stream').classList.contains('active')) {
           loadStreamStatus(false);
+        }
+        if (document.getElementById('tab-game-atlas').classList.contains('active') && currentAtlasProfile) {
+          loadAtlasCandidates(currentAtlasProfile.id);
         }
         latestLogs = lg.logs || [];
         const c = lg.counts || {};
@@ -1287,7 +1429,570 @@ DEBUG_HTML = """<!DOCTYPE html>
     document.getElementById('clearBtn').onclick = async () => { await fetch('/v1/vision/logs/clear', { method: 'POST' }); loadLogs(); };
     document.getElementById('reloadSamplesBtn').onclick = loadSamples;
 
+    // ==================== Game Visual Atlas (Stage A) ====================
+    const ATLAS_SLOT_META = {
+      ACTIVE_CHAR: { zh: '目前操作角色頭像', color: '#50e678', mode: 'atlas' },
+      SQUAD_1:     { zh: '隊伍格 1', color: '#4bd7f5', mode: 'atlas' },
+      SQUAD_2:     { zh: '隊伍格 2', color: '#4b9bff', mode: 'atlas' },
+      SQUAD_3:     { zh: '隊伍格 3', color: '#9b7bff', mode: 'atlas' },
+      SQUAD_4:     { zh: '隊伍格 4', color: '#c882eb', mode: 'atlas' },
+      BOSS:        { zh: 'Boss 血條/頭像', color: '#ff5f5f', mode: 'atlas+ocr' },
+      ZONE:        { zh: '區域/任務文字', color: '#ffaf46', mode: 'ocr' },
+      DIALOG:      { zh: '對話角色/台詞', color: '#f5eb46', mode: 'ocr' },
+      CROP_ONLY:   { zh: '✂️ 自由框選截圖存圖鑑（不改ROI）', color: '#ff82c4', mode: 'crop' }
+    };
+
+    let atlasProfiles = [];
+    let currentAtlasProfile = null;
+    let atlasActiveSlot = 'ACTIVE_CHAR';
+    let atlasFrameId = '';
+    let atlasImgObj = null;
+    let atlasDragging = false;
+    let atlasDragStart = null;
+    let atlasDragCurrent = null;
+    let atlasCustomCropBox = null;
+
+    function getAtlasCropTargetBox() {
+      if (atlasActiveSlot === 'CROP_ONLY') return atlasCustomCropBox;
+      if (currentAtlasProfile && currentAtlasProfile.rois && currentAtlasProfile.rois[atlasActiveSlot]) {
+        return currentAtlasProfile.rois[atlasActiveSlot];
+      }
+      return atlasCustomCropBox;
+    }
+
+    function updateAtlasCropBoxLabel() {
+      const el = document.getElementById('atlasCropBoxInfo');
+      if (!el) return;
+      const box = getAtlasCropTargetBox();
+      if (!atlasFrameId) {
+        el.textContent = '尚未擷取遊戲畫面（請先點上方「⏱️ 3 秒後擷取」或「📸 立即擷取」）。';
+      } else if (!box) {
+        el.textContent = `已擷取畫面，請喺截圖上拖曳框選「${(ATLAS_SLOT_META[atlasActiveSlot] || {}).zh || atlasActiveSlot}」。`;
+      } else {
+        const srcName = atlasActiveSlot === 'CROP_ONLY' ? '自由框選' : `ROI [${atlasActiveSlot}]`;
+        el.textContent = `✅ 準備裁切來源：${srcName} · 座標 [${box.join(', ')}]（填好名稱按「📥 裁切並存入圖鑑」）`;
+      }
+    }
+
+    function renderAtlasSlotButtons() {
+      const wrap = document.getElementById('atlasSlotBtns');
+      if (!wrap) return;
+      const rois = (currentAtlasProfile && currentAtlasProfile.rois) || {};
+      wrap.innerHTML = Object.entries(ATLAS_SLOT_META).map(([slot, m]) => {
+        const has = slot !== 'CROP_ONLY' && Boolean(rois[slot]);
+        const isAct = slot === atlasActiveSlot;
+        return `<button type="button" class="slot-btn ${isAct ? 'active' : ''} ${has ? 'has-box' : ''}" data-aslot="${slot}" style="border-left:4px solid ${m.color};">${esc(slot)} · ${esc(m.zh)}${has ? ' ✓' : ''}</button>`;
+      }).join('');
+      wrap.querySelectorAll('.slot-btn').forEach(b => {
+        b.onclick = () => {
+          atlasActiveSlot = b.dataset.aslot;
+          renderAtlasSlotButtons();
+          drawAtlasCanvas();
+          updateAtlasCropBoxLabel();
+        };
+      });
+      const hint = document.getElementById('atlasActiveSlotHint');
+      if (hint) {
+        const m = ATLAS_SLOT_META[atlasActiveSlot] || { zh: atlasActiveSlot, mode: 'atlas' };
+        hint.textContent = atlasActiveSlot === 'CROP_ONLY'
+          ? '自由框選模式：喺截圖上拉出任何角色／怪物／物件框，即可直接存入圖鑑（唔會改動現有 ROI）。'
+          : `目前校準槽位：[${atlasActiveSlot}] ${m.zh}（模式：${m.mode}）— 拖曳截圖即可框選。`;
+      }
+    }
+
+    function drawAtlasCanvas() {
+      const canvas = document.getElementById('atlasCanvas');
+      if (!canvas) return;
+      const c = canvas.getContext('2d');
+      c.clearRect(0, 0, canvas.width, canvas.height);
+      if (atlasImgObj) {
+        c.drawImage(atlasImgObj, 0, 0, canvas.width, canvas.height);
+      } else {
+        c.fillStyle = '#0a0d16';
+        c.fillRect(0, 0, canvas.width, canvas.height);
+        c.fillStyle = '#7c8aa6';
+        c.font = '15px sans-serif';
+        c.fillText('請先點擊上方「⏱️ 3 秒後擷取（切入遊戲用）」或「📸 立即擷取」', 170, canvas.height / 2);
+      }
+
+      const rois = (currentAtlasProfile && currentAtlasProfile.rois) || {};
+      for (const [slot, box] of Object.entries(rois)) {
+        if (!Array.isArray(box) || box.length !== 4) continue;
+        const m = ATLAS_SLOT_META[slot] || { color: '#7c6ff7', zh: slot };
+        const x1 = box[0] * canvas.width / 1000;
+        const y1 = box[1] * canvas.height / 1000;
+        const w = (box[2] - box[0]) * canvas.width / 1000;
+        const h = (box[3] - box[1]) * canvas.height / 1000;
+        c.strokeStyle = m.color;
+        c.lineWidth = slot === atlasActiveSlot ? 3 : 2;
+        c.strokeRect(x1, y1, w, h);
+        c.fillStyle = m.color;
+        c.fillRect(x1, Math.max(0, y1 - 18), Math.max(70, slot.length * 9 + 14), 18);
+        c.fillStyle = '#0c0e14';
+        c.font = 'bold 12px sans-serif';
+        c.fillText(slot, x1 + 5, Math.max(13, y1 - 5));
+      }
+
+      if (atlasActiveSlot === 'CROP_ONLY' && atlasCustomCropBox) {
+        const b = atlasCustomCropBox;
+        const x1 = b[0] * canvas.width / 1000;
+        const y1 = b[1] * canvas.height / 1000;
+        const w = (b[2] - b[0]) * canvas.width / 1000;
+        const h = (b[3] - b[1]) * canvas.height / 1000;
+        c.strokeStyle = '#ff82c4';
+        c.lineWidth = 2.5;
+        c.setLineDash([6, 4]);
+        c.strokeRect(x1, y1, w, h);
+        c.setLineDash([]);
+      }
+
+      if (atlasDragging && atlasDragStart && atlasDragCurrent) {
+        const x = Math.min(atlasDragStart.x, atlasDragCurrent.x);
+        const y = Math.min(atlasDragStart.y, atlasDragCurrent.y);
+        const w = Math.abs(atlasDragCurrent.x - atlasDragStart.x);
+        const h = Math.abs(atlasDragCurrent.y - atlasDragStart.y);
+        c.strokeStyle = '#ffffff';
+        c.lineWidth = 2;
+        c.setLineDash([5, 4]);
+        c.strokeRect(x, y, w, h);
+        c.setLineDash([]);
+      }
+    }
+
+    function atlasCanvasPos(e) {
+      const canvas = document.getElementById('atlasCanvas');
+      const r = canvas.getBoundingClientRect();
+      return {
+        x: Math.max(0, Math.min(canvas.width, (e.clientX - r.left) * (canvas.width / r.width))),
+        y: Math.max(0, Math.min(canvas.height, (e.clientY - r.top) * (canvas.height / r.height))),
+      };
+    }
+
+    const atlasCanvasEl = document.getElementById('atlasCanvas');
+    if (atlasCanvasEl) {
+      atlasCanvasEl.addEventListener('mousedown', e => {
+        if (!atlasImgObj) return;
+        atlasDragging = true;
+        atlasDragStart = atlasCanvasPos(e);
+        atlasDragCurrent = atlasDragStart;
+        drawAtlasCanvas();
+      });
+      atlasCanvasEl.addEventListener('mousemove', e => {
+        if (!atlasDragging) return;
+        atlasDragCurrent = atlasCanvasPos(e);
+        drawAtlasCanvas();
+      });
+      window.addEventListener('mouseup', () => {
+        if (!atlasDragging) return;
+        atlasDragging = false;
+        if (atlasDragStart && atlasDragCurrent) {
+          const x1 = Math.round(Math.min(atlasDragStart.x, atlasDragCurrent.x) * 1000 / atlasCanvasEl.width);
+          const y1 = Math.round(Math.min(atlasDragStart.y, atlasDragCurrent.y) * 1000 / atlasCanvasEl.height);
+          const x2 = Math.round(Math.max(atlasDragStart.x, atlasDragCurrent.x) * 1000 / atlasCanvasEl.width);
+          const y2 = Math.round(Math.max(atlasDragStart.y, atlasDragCurrent.y) * 1000 / atlasCanvasEl.height);
+          if (x2 - x1 >= 8 && y2 - y1 >= 8) {
+            if (atlasActiveSlot === 'CROP_ONLY') {
+              atlasCustomCropBox = [x1, y1, x2, y2];
+            } else if (currentAtlasProfile) {
+              if (!currentAtlasProfile.rois) currentAtlasProfile.rois = {};
+              currentAtlasProfile.rois[atlasActiveSlot] = [x1, y1, x2, y2];
+            }
+            renderAtlasSlotButtons();
+            updateAtlasCropBoxLabel();
+          }
+        }
+        atlasDragStart = null;
+        atlasDragCurrent = null;
+        drawAtlasCanvas();
+      });
+    }
+
+    function syncAtlasProfileInputs() {
+      const p = currentAtlasProfile;
+      if (!p) return;
+      document.getElementById('atlasDispName').value = p.display_name || '';
+      document.getElementById('atlasProcs').value = (p.match_process || []).join(', ');
+      document.getElementById('atlasTitles').value = (p.match_title || []).join(', ');
+      document.getElementById('atlasThreshold').value = String(p.match_threshold ?? 0.68);
+      document.getElementById('atlasAutoEnrollTh').value = String(p.auto_enroll_threshold ?? 0.85);
+      document.getElementById('atlasDailyCap').value = String(p.daily_cloud_cap ?? 25);
+      document.getElementById('atlasEnabledChk').checked = p.enabled !== false;
+      document.getElementById('atlasAutoLearnChk').checked = p.auto_learn !== false;
+      renderAtlasSlotButtons();
+      drawAtlasCanvas();
+      updateAtlasCropBoxLabel();
+    }
+
+    async function loadAtlasProfiles(preferredId) {
+      try {
+        const res = await fetch('/v1/vision/atlas/profiles');
+        const data = await res.json();
+        atlasProfiles = data.profiles || [];
+        const sel = document.getElementById('atlasGameSelect');
+        const wantId = preferredId || (currentAtlasProfile && currentAtlasProfile.id) || (atlasProfiles[0] && atlasProfiles[0].id) || 'nte';
+        sel.innerHTML = atlasProfiles.map(p =>
+          `<option value="${esc(p.id)}">${esc(p.display_name)} (${p.entity_count || 0} 物件 / ${p.image_count || 0} 圖)</option>`
+        ).join('');
+        currentAtlasProfile = atlasProfiles.find(p => p.id === wantId) || atlasProfiles[0] || null;
+        if (currentAtlasProfile) {
+          sel.value = currentAtlasProfile.id;
+          syncAtlasProfileInputs();
+          await loadAtlasEntries(currentAtlasProfile.id);
+          await loadAtlasCandidates(currentAtlasProfile.id);
+        }
+      } catch (err) {
+        document.getElementById('atlasProfileMsg').textContent = '⚠️ 載入遊戲圖鑑失敗：' + err;
+      }
+    }
+
+    async function loadAtlasCandidates(gameId) {
+      if (!gameId) return;
+      try {
+        const res = await fetch('/v1/vision/atlas/candidates?game_id=' + encodeURIComponent(gameId));
+        const data = await res.json();
+        const cands = data.pending_candidates || [];
+        document.getElementById('atlasCandCount').textContent = `(${cands.length})`;
+        const cap = (currentAtlasProfile && currentAtlasProfile.daily_cloud_cap) || 25;
+        document.getElementById('atlasAutoMeta').textContent =
+          `今日雲端：${data.daily_cloud_used || 0}/${cap} ｜ 排隊中：${data.pending_jobs || 0} ｜ 處理中：${data.inflight_jobs || 0}`;
+
+        const pList = document.getElementById('atlasPendingList');
+        if (!cands.length) {
+          pList.innerHTML = '<div class="meta">暫無低信心待確認項目（≥85% 信心度會自動直接入庫；打機遇到新角色會於背景自動學習）。</div>';
+        } else {
+          pList.innerHTML = cands.map(c => {
+            const pct = Math.round((c.confidence || 0) * 100);
+            const imgHtml = c.image
+              ? `<img src="/v1/vision/atlas/pending-image/${encodeURIComponent(gameId)}/${encodeURIComponent(c.image)}?t=${Date.now()}" style="width:52px;height:52px;object-fit:cover;border-radius:6px;border:1px solid #48547a;" />`
+              : '';
+            return `<div class="card" style="padding:8px;border-color:#6b5c2c;background:rgba(245,196,81,0.06);">
+              <div class="row" style="align-items:flex-start;gap:10px;">
+                ${imgHtml}
+                <div style="flex:1;min-width:0;">
+                  <div class="row" style="justify-content:space-between;">
+                    <strong>[${esc(c.slot)}] ${esc(c.name)} <span class="badge b-trigger" style="margin-left:4px;">${pct}%</span></strong>
+                    <div class="row">
+                      <button type="button" class="primary" style="font-size:11px;padding:3px 8px;" onclick="approveAtlasCand('${esc(gameId)}','${esc(c.id)}')">✅ 確認入庫</button>
+                      <button type="button" class="danger" style="font-size:11px;padding:3px 7px;" onclick="dismissAtlasCand('${esc(gameId)}','${esc(c.id)}')">✕</button>
+                    </div>
+                  </div>
+                  <div class="field-row" style="margin-top:5px;grid-template-columns:0.8fr 1.4fr;">
+                    <input type="text" id="candName_${esc(c.id)}" value="${esc(c.name)}" placeholder="名稱" style="font-size:11.5px;padding:4px 6px;" />
+                    <input type="text" id="candLore_${esc(c.id)}" value="${esc(c.lore || '')}" placeholder="知識卡" style="font-size:11.5px;padding:4px 6px;" />
+                  </div>
+                  ${c.reason ? `<div class="meta" style="margin-top:3px;">依據：${esc(c.reason)}</div>` : ''}
+                </div>
+              </div>
+            </div>`;
+          }).join('');
+        }
+
+        const evBox = document.getElementById('atlasAutoEvents');
+        const evs = data.recent_events || [];
+        evBox.innerHTML = evs.length
+          ? evs.slice(0, 8).map(e => `<div class="meta" style="font-size:11.5px;color:#b8c7ea;">[${esc(e.ts)}] ${esc(e.detail || e.status)}</div>`).join('')
+          : '';
+      } catch (_err) {}
+    }
+
+    window.approveAtlasCand = async function(gameId, candId) {
+      const nameEl = document.getElementById('candName_' + candId);
+      const loreEl = document.getElementById('candLore_' + candId);
+      await fetch('/v1/vision/atlas/candidates/approve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          game_id: gameId,
+          candidate_id: candId,
+          overrides: {
+            name: nameEl ? nameEl.value.trim() : undefined,
+            lore: loreEl ? loreEl.value.trim() : undefined,
+          },
+        }),
+      });
+      await loadAtlasProfiles(gameId);
+    };
+
+    window.dismissAtlasCand = async function(gameId, candId) {
+      await fetch('/v1/vision/atlas/candidates/dismiss', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ game_id: gameId, candidate_id: candId }),
+      });
+      await loadAtlasCandidates(gameId);
+    };
+
+    async function loadAtlasEntries(gameId) {
+      if (!gameId) return;
+      try {
+        const res = await fetch('/v1/vision/atlas/entries?game_id=' + encodeURIComponent(gameId));
+        const data = await res.json();
+        const list = data.entries || [];
+        document.getElementById('atlasEntCount').textContent = `(${list.length})`;
+        const box = document.getElementById('atlasEntriesList');
+        if (!list.length) {
+          box.innerHTML = '<div class="empty">此遊戲尚未登錄角色或物件圖鑑。請擷取遊戲畫面並從左側裁切角色頭像存入！</div>';
+          return;
+        }
+        box.innerHTML = list.map(ent => {
+          const thumbs = (ent.images || []).map(img => `
+            <div style="position:relative;display:inline-block;">
+              <img src="/v1/vision/atlas/image/${encodeURIComponent(gameId)}/${encodeURIComponent(img)}?t=${Date.now()}" style="width:54px;height:54px;object-fit:cover;border-radius:6px;border:1px solid #354166;" />
+              <button type="button" title="刪除此參考圖" onclick="deleteAtlasEntity('${esc(gameId)}','${esc(ent.id)}','${esc(img)}')" style="position:absolute;top:-5px;right:-5px;padding:0 4px;font-size:10px;line-height:14px;border-radius:999px;background:#3a1922;border-color:#ff7675;color:#ffd0d0;">×</button>
+            </div>
+          `).join('');
+          return `<div class="card" style="padding:10px;">
+            <div class="row" style="justify-content:space-between;">
+              <div>
+                <strong style="font-size:14px;color:#fff;">${esc(ent.name)}</strong>
+                <span class="badge b-wow" style="margin-left:6px;">${esc(ent.category)}</span>
+                ${(ent.aliases || []).length ? `<span class="meta" style="margin-left:6px;">別名：${esc(ent.aliases.join(' / '))}</span>` : ''}
+              </div>
+              <div class="row">
+                <button type="button" style="font-size:11px;padding:3px 7px;" onclick="prefillAtlasEntity(${esc(JSON.stringify(ent))})">✏️ 編輯 / 加圖</button>
+                <button type="button" class="danger" style="font-size:11px;padding:3px 7px;" onclick="deleteAtlasEntity('${esc(gameId)}','${esc(ent.id)}','')">🗑️</button>
+              </div>
+            </div>
+            ${ent.lore ? `<div class="meta" style="margin-top:4px;color:#cfd9f5;">📖 ${esc(ent.lore)}</div>` : ''}
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">${thumbs || '<span class="meta">（純文字/OCR 詞條，無參考圖）</span>'}</div>
+          </div>`;
+        }).join('');
+      } catch (err) {
+        document.getElementById('atlasEntriesList').innerHTML = `<div class="empty">載入失敗：${esc(err)}</div>`;
+      }
+    }
+
+    window.prefillAtlasEntity = function(ent) {
+      if (!ent) return;
+      document.getElementById('atlasEntName').value = ent.name || '';
+      document.getElementById('atlasEntCategory').value = ent.category || 'character';
+      document.getElementById('atlasEntAliases').value = (ent.aliases || []).join(', ');
+      document.getElementById('atlasEntTags').value = (ent.tags || []).join(', ');
+      document.getElementById('atlasEntLore').value = ent.lore || '';
+      document.getElementById('atlasSaveEntMsg').textContent = `✏️ 已載入「${ent.name}」，可直接新增多一張角度參考圖或修改知識卡！`;
+    };
+
+    window.deleteAtlasEntity = async function(gameId, entityId, imgName) {
+      await fetch('/v1/vision/atlas/entries/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ game_id: gameId, entity_id: entityId, image_name: imgName || '' }),
+      });
+      await loadAtlasProfiles(gameId);
+    };
+
+    function renderAtlasTestResult(res) {
+      const box = document.getElementById('atlasTestResult');
+      const timing = document.getElementById('atlasTestTiming');
+      if (!res || !res.ok) {
+        box.innerHTML = `<span style="color:#ff9494;">⚠️ ${esc((res && res.error) || '測試失敗')}</span>`;
+        return;
+      }
+      timing.textContent = `${res.elapsed_ms ?? 0} ms` + (res.ocr_ms ? ` (含 OCR ${res.ocr_ms}ms)` : '');
+      const rows = (res.roi_matches || []).map(m => {
+        const pct = Math.round((m.score || 0) * 100);
+        const hitTxt = m.matched
+          ? `<span style="color:#7ef5b5;font-weight:700;">✅ ${esc(m.name)} (${pct}% · ${esc(m.source)})</span>`
+          : (m.best_candidate ? `<span style="color:#ffd479;">未達門檻（最接近：${esc(m.best_candidate)} ${pct}%）</span>` : '<span class="meta">未命中</span>');
+        const ocrPart = m.ocr_text ? `<div class="meta" style="color:#9de8ff;">OCR：${esc(m.ocr_text)}</div>` : '';
+        return `<div style="padding:6px 8px;border-radius:6px;background:#0e1220;border:1px solid #262f4b;margin-bottom:6px;">
+          <div class="row" style="justify-content:space-between;"><strong>[${esc(m.slot)}]</strong> ${hitTxt}</div>
+          ${ocrPart}
+        </div>`;
+      }).join('');
+      const promptHtml = res.prompt_block
+        ? `<div class="ev" style="margin-top:8px;white-space:pre-wrap;font-size:11.5px;">${esc(res.prompt_block)}</div>`
+        : '<div class="meta" style="margin-top:6px;">（目前未有命中項目可注入 VLM Prompt；請先標定 ROI 並存入角色參考圖）</div>';
+      box.innerHTML = (rows || '<div class="meta">尚未標定任何 ROI。</div>') + promptHtml;
+    }
+
+    async function captureAtlasCalFrame(delaySec) {
+      const info = document.getElementById('atlasCaptureInfo');
+      if (delaySec > 0) {
+        for (let i = delaySec; i > 0; i--) {
+          info.textContent = `⏱️ ${i} 秒後擷取遊戲畫面，請即刻 Alt+Tab 切入遊戲...`;
+          await new Promise(r => setTimeout(r, 1000));
+        }
+      }
+      info.textContent = '📸 擷取遊戲畫面中...';
+      try {
+        const res = await fetch('/v1/vision/atlas/capture-cal', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ game_id: currentAtlasProfile ? currentAtlasProfile.id : '' }),
+        });
+        const data = await res.json();
+        if (!data.ok) {
+          info.textContent = '⚠️ 擷取失敗：' + (data.reason || data.error || 'unknown');
+          return;
+        }
+        atlasFrameId = data.frame_id;
+        info.textContent = `✅ 已擷取：${data.app_title || data.process_name} (${data.width}x${data.height}) ｜ 可直接拖曳框選 ROI 或裁切頭像！`;
+        const img = new Image();
+        img.onload = () => {
+          atlasImgObj = img;
+          const canvas = document.getElementById('atlasCanvas');
+          canvas.width = 960;
+          canvas.height = Math.round(960 * img.naturalHeight / Math.max(1, img.naturalWidth));
+          drawAtlasCanvas();
+          updateAtlasCropBoxLabel();
+        };
+        img.src = '/v1/vision/frame/' + encodeURIComponent(atlasFrameId) + '?raw=1&t=' + Date.now();
+        if (data.atlas_result) {
+          renderAtlasTestResult(data.atlas_result);
+        }
+      } catch (err) {
+        info.textContent = '⚠️ 擷取請求錯誤：' + err;
+      }
+    }
+
+    document.getElementById('atlasGameSelect').onchange = async e => {
+      const gid = e.target.value;
+      currentAtlasProfile = atlasProfiles.find(p => p.id === gid) || null;
+      syncAtlasProfileInputs();
+      await loadAtlasEntries(gid);
+      await loadAtlasCandidates(gid);
+    };
+
+    document.getElementById('atlasNewGameBtn').onclick = async () => {
+      const rawName = prompt('請輸入新遊戲名稱（例如：鳴潮 / 絕區零 / 原神）：');
+      if (!rawName || !rawName.trim()) return;
+      const rawId = prompt('請輸入簡短英文代碼（例如：wuwa / zzz / genshin）：', 'game_' + Date.now().toString().slice(-4));
+      if (!rawId || !rawId.trim()) return;
+      const rawProc = prompt('請輸入遊戲執行檔名稱（例如：Client-Win64-Shipping.exe，可之後再改）：', '');
+      const res = await fetch('/v1/vision/atlas/profile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: rawId.trim(),
+          display_name: rawName.trim(),
+          match_process: rawProc ? rawProc.split(',').map(s => s.trim()).filter(Boolean) : [],
+          match_title: [rawName.trim()],
+          match_threshold: 0.68,
+          enabled: true,
+          rois: {},
+        }),
+      });
+      const data = await res.json();
+      if (data.ok && data.profile) {
+        document.getElementById('atlasProfileMsg').textContent = `✅ 已新增遊戲設定檔：${data.profile.display_name}`;
+        await loadAtlasProfiles(data.profile.id);
+      }
+    };
+
+    document.getElementById('atlasSaveProfileBtn').onclick = async () => {
+      if (!currentAtlasProfile) return;
+      const payload = {
+        ...currentAtlasProfile,
+        display_name: document.getElementById('atlasDispName').value.trim() || currentAtlasProfile.id,
+        match_process: document.getElementById('atlasProcs').value.split(',').map(s => s.trim()).filter(Boolean),
+        match_title: document.getElementById('atlasTitles').value.split(',').map(s => s.trim()).filter(Boolean),
+        match_threshold: parseFloat(document.getElementById('atlasThreshold').value) || 0.68,
+        auto_enroll_threshold: parseFloat(document.getElementById('atlasAutoEnrollTh').value) || 0.85,
+        daily_cloud_cap: parseInt(document.getElementById('atlasDailyCap').value, 10) || 25,
+        enabled: document.getElementById('atlasEnabledChk').checked,
+        auto_learn: document.getElementById('atlasAutoLearnChk').checked,
+      };
+      const res = await fetch('/v1/vision/atlas/profile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (data.ok) {
+        document.getElementById('atlasProfileMsg').textContent = '✅ 已儲存遊戲設定檔與 ROI（自動熱重載生效）！';
+        await loadAtlasProfiles(data.profile.id);
+      }
+    };
+
+    document.getElementById('atlasClearSlotBtn').onclick = () => {
+      if (atlasActiveSlot === 'CROP_ONLY') {
+        atlasCustomCropBox = null;
+      } else if (currentAtlasProfile && currentAtlasProfile.rois) {
+        delete currentAtlasProfile.rois[atlasActiveSlot];
+      }
+      renderAtlasSlotButtons();
+      drawAtlasCanvas();
+      updateAtlasCropBoxLabel();
+    };
+
+    document.getElementById('atlasCaptureDelayBtn').onclick = () => captureAtlasCalFrame(3);
+    document.getElementById('atlasCaptureNowBtn').onclick = () => captureAtlasCalFrame(0);
+    document.getElementById('atlasAutoCalBtn').onclick = async () => {
+      if (!currentAtlasProfile || !atlasFrameId) {
+        document.getElementById('atlasProfileMsg').textContent = '⚠️ 請先點「⏱️ 3 秒後擷取」或「📸 立即擷取」取得一張遊戲畫面';
+        return;
+      }
+      const msg = document.getElementById('atlasProfileMsg');
+      msg.textContent = '🤖 已派發雲端 Gemini Vision 自動框選 HUD 任務，請稍候數秒（需保持桌寵開啟）...';
+      const res = await fetch('/v1/vision/atlas/trigger-auto-cal', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ game_id: currentAtlasProfile.id, frame_id: atlasFrameId }),
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        msg.textContent = '⚠️ 觸發失敗：' + (data.error || 'unknown');
+        return;
+      }
+      await loadAtlasCandidates(currentAtlasProfile.id);
+      setTimeout(() => loadAtlasProfiles(currentAtlasProfile.id), 6500);
+    };
+    document.getElementById('atlasReloadBtn').onclick = () => loadAtlasProfiles(currentAtlasProfile ? currentAtlasProfile.id : '');
+
+    document.getElementById('atlasAddEntBtn').onclick = async () => {
+      if (!currentAtlasProfile) return;
+      const name = document.getElementById('atlasEntName').value.trim();
+      const msg = document.getElementById('atlasSaveEntMsg');
+      if (!name) {
+        msg.textContent = '⚠️ 請填寫角色／物件名稱';
+        return;
+      }
+      const box = getAtlasCropTargetBox();
+      const payload = {
+        game_id: currentAtlasProfile.id,
+        name,
+        category: document.getElementById('atlasEntCategory').value,
+        aliases: document.getElementById('atlasEntAliases').value,
+        tags: document.getElementById('atlasEntTags').value,
+        lore: document.getElementById('atlasEntLore').value.trim(),
+        frame_id: atlasFrameId || '',
+        box: box || null,
+        roi_slot: atlasActiveSlot !== 'CROP_ONLY' ? atlasActiveSlot : '',
+      };
+      msg.textContent = '⏳ 寫入圖鑑中...';
+      const res = await fetch('/v1/vision/atlas/entries', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (data.ok) {
+        msg.textContent = `✅ 已存入「${data.entity.name}」（目前共 ${(data.entity.images || []).length} 張參考圖）！`;
+        await loadAtlasProfiles(currentAtlasProfile.id);
+      } else {
+        msg.textContent = '⚠️ 失敗：' + (data.error || 'unknown');
+      }
+    };
+
+    document.getElementById('atlasTestMatchBtn').onclick = async () => {
+      if (!currentAtlasProfile || !atlasFrameId) {
+        renderAtlasTestResult({ ok: false, error: '請先擷取遊戲畫面' });
+        return;
+      }
+      // Save latest ROI edits first so test-match uses what is drawn on canvas
+      await document.getElementById('atlasSaveProfileBtn').onclick();
+      const res = await fetch('/v1/vision/atlas/test-match', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ game_id: currentAtlasProfile.id, frame_id: atlasFrameId }),
+      });
+      const data = await res.json();
+      renderAtlasTestResult(data);
+    };
+
     renderSlotButtons();
+    renderAtlasSlotButtons();
     loadLogs();
     setInterval(() => { if (autoChk.checked) loadLogs(); }, 2000);
     setInterval(() => {

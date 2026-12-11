@@ -338,6 +338,9 @@ def sanitize_wow_structured_state(raw: Any) -> dict[str, Any]:
         party_count = -1
 
     highlight_event = redact_sensitive_text(str(src.get("highlight_event") or "")).strip()[:120]
+    visual_scene = redact_sensitive_text(str(src.get("visual_scene") or "")).strip()[:140]
+    if visual_scene.lower() in ("null", "none", "unknown", "n/a", "無"):
+        visual_scene = ""
     summary = redact_sensitive_text(str(src.get("summary") or "")).strip()[:220]
     mood_hint = str(src.get("mood_hint") or "thinking").strip().lower()
     if mood_hint not in WOW_MOOD_HINTS:
@@ -375,6 +378,7 @@ def sanitize_wow_structured_state(raw: Any) -> dict[str, Any]:
         "group_mode": group_mode,
         "party_count": party_count,
         "highlight_event": highlight_event,
+        "visual_scene": visual_scene,
         "summary": summary,
         "mood_hint": mood_hint,
         "keywords": keywords,
@@ -1327,7 +1331,7 @@ def reconcile_wow_output(
     bridge_party_dead = -1
     bridge_party_low = -1
     if bridge_info and bridge_info.get("ok"):
-        state["telemetry_source"] = "addon_bridge"
+        state["telemetry_source"] = "addon_bridge+vlm_visual" if state.get("visual_scene") else "addon_bridge"
         if bridge_info.get("zone_name"):
             state["zone_name"] = str(bridge_info["zone_name"])
         bg_cnt = int(bridge_info.get("group_count", -1))
@@ -1492,7 +1496,7 @@ def reconcile_wow_output(
     if player_bits:
         evidence.append("操作角色(主人)：" + " ".join(player_bits))
 
-    # Pet status evidence (from expanded [PLAYER] frame containing adjacent Pet frame)
+    # Pet status evidence (append onto player line when possible so visual_scene stays in top 4 items)
     if pet.get("present") and (pet.get("hp_pct", -1) >= 0 or pet.get("status") in ("low_hp", "dead")):
         pet_bits: list[str] = []
         if pet.get("hp_pct", -1) >= 0:
@@ -1502,7 +1506,11 @@ def reconcile_wow_output(
         elif pet.get("status") == "low_hp":
             pet_bits.append("殘血")
         if pet_bits:
-            evidence.append("寵物：" + " ".join(pet_bits))
+            pet_txt = "寵物：" + " ".join(pet_bits)
+            if evidence and evidence[-1].startswith("操作角色(主人)："):
+                evidence[-1] = f"{evidence[-1]} ｜ {pet_txt}"
+            else:
+                evidence.append(pet_txt)
 
     # Role-aware Target of Target (ToT) / Aggro / OT detection (inverted for Tank vs DPS/Healer!)
     tot_name = str(te.get("target_of_target") or "").strip()
@@ -1545,12 +1553,18 @@ def reconcile_wow_output(
             tot_str = f" → 目標:{tot_name}"
         evidence.append(f"目標{label_k}：{te['name']}{hp_str}{tot_str}")
 
+    visual_scene = str(state.get("visual_scene") or "").strip()
+    if visual_scene:
+        evidence.append(f"畫面所見：{visual_scene}")
+
     if state["highlight_event"]:
         evidence.append(f"重點：{state['highlight_event']}")
 
     summary = state["summary"]
     if not summary:
-        summary = "；".join(evidence)[:180]
+        summary = "；".join(evidence)[:200]
+    elif visual_scene and visual_scene[:12] not in summary and len(summary) + len(visual_scene) <= 215:
+        summary = f"{summary}（畫面所見：{visual_scene}）"
     state["summary"] = summary
 
     # Build clean keywords

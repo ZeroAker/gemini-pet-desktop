@@ -92,6 +92,7 @@ _WOW_BASE_PROPERTIES: dict[str, Any] = {
     },
     "group_mode": {"type": "string", "enum": WOW_GROUP_MODES},
     "highlight_event": {"type": "string"},
+    "visual_scene": {"type": "string"},
     "summary": {"type": "string"},
     "mood_hint": {"type": "string", "enum": WOW_MOOD_HINTS},
 }
@@ -107,6 +108,7 @@ WOW_CAPTURE_SCHEMA: dict[str, Any] = {
         "target_entity",
         "group_mode",
         "highlight_event",
+        "visual_scene",
         "summary",
         "mood_hint",
     ],
@@ -127,6 +129,7 @@ WOW_PROACTIVE_SCHEMA: dict[str, Any] = {
         "target_entity",
         "group_mode",
         "highlight_event",
+        "visual_scene",
         "summary",
         "should_react",
         "keywords",
@@ -183,7 +186,8 @@ WOW_SYSTEM_PROMPT_BASE = (
     "   - zone_name: ONLY read from [ZONE] (top-right minimap header or world map title). If unreadable, set ''.\n"
     "   - group_mode: Check [PARTY] / raid frames (solo vs party_5 vs raid).\n"
     "   - highlight_event: Pick the single most interesting concrete gameplay detail from [DPS], [ALERT], [TARGET], [PLAYER], or local resource sensor (e.g. OT aggro on player, pet low HP/dead, low mana/OOM, DPS rank, rare/boss HP%, purple loot, Need/Greed roll, dead/ghost, AH browsing). Leave '' if nothing notable.\n"
-    "2) Use the bottom annotated overview to determine scene_mode accurately (combat, dungeon_raid, city_idle, open_world_travel, auction_house, dead_ghost, loot_roll, menu_bag, loading_or_charselect).\n"
+    "   - visual_scene: Describe ONLY concrete visual things actually visible in the 3D world or open UI windows (15-65 chars Traditional Chinese): character action/mount/flying/swimming, environment/landmarks/weather, visible mob pack count, spell/ground AoE/fire effects, or open panels (Auction House, bags, talent tree, world map, quest dialog, vendor, loot roll). NEVER repeat raw HP%/Mana%/zone numbers here.\n"
+    "2) Use the bottom annotated overview to determine scene_mode and visual_scene accurately (combat, dungeon_raid, city_idle, open_world_travel, auction_house, dead_ghost, loot_roll, menu_bag, loading_or_charselect).\n"
     "3) NEVER invent unreadable text or guess durations. Return ONLY valid JSON matching the schema."
 )
 
@@ -413,6 +417,7 @@ class LocalVlmClient:
         app_identity: str = "",
         process_name: str = "",
         focus_prompt: str = "",
+        atlas_prompt_block: str = "",
         extra_tags: list[str] | None = None,
         vlm_prompts: dict[str, Any] | None = None,
         ollama_url: str | None = None,
@@ -422,6 +427,8 @@ class LocalVlmClient:
         system_prompt = prompts["capture_system_prompt"]
         if focus_prompt.strip():
             system_prompt = f"{system_prompt}\nAPP-SPECIFIC FOCUS RULE: {focus_prompt.strip()}"
+        if atlas_prompt_block.strip():
+            system_prompt = f"{system_prompt}\n{atlas_prompt_block.strip()}"
         prompt_line = f"Identified App/Game: {app_identity or app_title or 'Unknown'}."
         if process_name:
             prompt_line += f" Process: {process_name}."
@@ -469,6 +476,7 @@ class LocalVlmClient:
         app_identity: str = "",
         process_name: str = "",
         focus_prompt: str = "",
+        atlas_prompt_block: str = "",
         extra_tags: list[str] | None = None,
         vlm_prompts: dict[str, Any] | None = None,
         ollama_url: str | None = None,
@@ -480,6 +488,8 @@ class LocalVlmClient:
         system_prompt = f"{prompts['proactive_system_prompt']}\n{sens_rules[sens_key]}"
         if focus_prompt.strip():
             system_prompt = f"{system_prompt}\nAPP-SPECIFIC FOCUS RULE: {focus_prompt.strip()}"
+        if atlas_prompt_block.strip():
+            system_prompt = f"{system_prompt}\n{atlas_prompt_block.strip()}"
         user_text = (
             f"Identified App/Game: {app_identity or app_title or 'Unknown'}. "
             + (f"Process: {process_name}. " if process_name else "")
@@ -579,6 +589,15 @@ class LocalVlmClient:
             b_block = bridge_to_prompt_block(bridge_info)
             if b_block:
                 sys_parts.append(b_block)
+            sys_parts.append(
+                "BRIDGE + VISUAL DUAL-TRACK RULE (CRITICAL):\n"
+                "GeminiPetBridge ALREADY supplies 100% exact zone, HP%, resource%, group count, and target name/HP%. "
+                "Your PRIMARY VALUE is seeing the actual 3D game screen that Bridge CANNOT see!\n"
+                "- In `visual_scene` (Traditional Chinese, 15-65 chars): NEVER repeat HP%/resource%/zone numbers. "
+                "Report concrete visual facts from the screenshot: mount/flying/swimming/combat pose, visible mob pack size, "
+                "boss model/ground AoE/spell effects, architecture/scenery, or open UI panels (Auction House, bags, talent tree, map, quest dialog, loot roll).\n"
+                "- In `summary` (Traditional Chinese, 1 sentence): Fuse BOTH the Bridge context AND your `visual_scene` observation naturally."
+            )
         if party_info and int(party_info.get("count", -1)) >= 0 and not (bridge_info and bridge_info.get("ok")):
             p_cnt = int(party_info["count"])
             p_mode = str(party_info.get("group_mode") or "unknown")
@@ -651,7 +670,7 @@ class LocalVlmClient:
             img_b64=img_b64,
             schema=WOW_PROACTIVE_SCHEMA if proactive else WOW_CAPTURE_SCHEMA,
             few_shot_messages=few_shot_msgs if (few_shot_msgs and not (bridge_info and bridge_info.get("ok"))) else None,
-            num_predict_override=280 if (bridge_info and bridge_info.get("ok")) else 480,
+            num_predict_override=340 if (bridge_info and bridge_info.get("ok")) else 480,
             ollama_url_override=ollama_url,
             model_override=model,
         )

@@ -12,6 +12,7 @@ from typing import Any, Callable
 import cv2
 import numpy as np
 
+from vision.game_atlas import merge_atlas_into_parsed, summarize_atlas_for_log
 from vision.privacy import evaluate_privacy
 from vision.wow_bridge import (
     bridge_to_party_info,
@@ -33,6 +34,10 @@ logger = logging.getLogger("vision.stream")
 
 STAGE1_MODES = ("single_lowres", "strip_3frame")
 HIRES_SOURCES = ("trigger_frame", "fresh_capture")
+# Only life-or-death / urgent aggro alerts skip VLM (<5ms); scenic/boss/loot Bridge triggers run Dual-Track VLM!
+BRIDGE_URGENT_INSTANT_EVENTS = frozenset(
+    {"player_death", "ot_aggro", "tank_lost_aggro", "low_hp", "party_death"}
+)
 
 
 def get_default_stream_config() -> dict[str, Any]:
@@ -646,17 +651,23 @@ class StreamWatcher:
             wow_party_info: dict[str, Any] | None = None
             wow_resource_info: dict[str, Any] | None = None
             wow_bridge_info: dict[str, Any] | None = None
+            atlas_res: dict[str, Any] | None = None
 
             if use_wow and wow_version and wow_profile is not None:
                 vlm_img_b64 = hires_base_b64
-                is_bridge_instant = used_mode in ("bridge_fast", "bridge_death_instant") and not force_stage2
+                scout_evt_type = str(scout_res.get("event_type") or "").strip().lower()
+                is_bridge_instant = (
+                    used_mode in ("bridge_fast", "bridge_death_instant")
+                    and scout_evt_type in BRIDGE_URGENT_INSTANT_EVENTS
+                    and not force_stage2
+                )
                 if hires_raw_bgr is not None:
                     wow_bridge_info = decode_wow_bridge(hires_raw_bgr) or curr_bridge
                     if wow_bridge_info:
                         ctx.update_wow_bridge(wow_bridge_info)
                         wow_party_info = bridge_to_party_info(wow_bridge_info)
                         wow_resource_info = bridge_to_resource_info(wow_bridge_info)
-                        # Urgent Bridge fast-events skip slow OCR & VLM completely (<5ms Stage 2!)
+                        # Urgent Bridge survival/aggro alerts skip slow OCR & VLM completely (<5ms Stage 2!)
                         if not is_bridge_instant:
                             ocr_rois = {k: v for k, v in ver_rois.items() if k in ("DPS", "ALERT")}
                             if ocr_rois:
@@ -671,7 +682,8 @@ class StreamWatcher:
                             else None
                         )
                     if ver_rois and not is_bridge_instant:
-                        # When Bridge already provides exact ZONE/PLAYER/TARGET/PARTY/RESOURCE, only zoom DPS/ALERT!
+                        # When Bridge already provides exact ZONE/PLAYER/TARGET/PARTY/RESOURCE, only zoom DPS/ALERT
+                        # and keep a crisp 1280x720 world overview so VLM clearly sees mounts/AoE/UI/scenery!
                         active_comp_rois = (
                             {k: v for k, v in ver_rois.items() if k in ("DPS", "ALERT")}
                             if wow_bridge_info
@@ -680,12 +692,28 @@ class StreamWatcher:
                         vlm_img_b64, hires_w, hires_h, wow_roi_slots = build_wow_composite_image(
                             hires_raw_bgr,
                             active_comp_rois,
-                            overview_max_width=min(960 if wow_bridge_info else 1152, hires_w),
-                            overview_max_height=min(540 if wow_bridge_info else 648, hires_h),
+                            overview_max_width=min(1280 if wow_bridge_info else 1152, hires_w),
+                            overview_max_height=min(720 if wow_bridge_info else 648, hires_h),
                             jpeg_quality=max(88, ctx.settings.capture.jpeg_quality),
                             use_hud_strip=bool(wow_profile.get("use_hud_strip", True)) and bool(active_comp_rois),
                             party_info=wow_party_info,
                         )
+                    elif wow_bridge_info and not is_bridge_instant:
+                        # Even without calibrated DPS/ALERT ROIs, re-encode crisp 720p overview for Dual-Track VLM
+                        scale_w = min(1.0, 1280 / max(1, hires_raw_bgr.shape[1]), 720 / max(1, hires_raw_bgr.shape[0]))
+                        ov_img = (
+                            cv2.resize(
+                                hires_raw_bgr,
+                                (max(320, int(round(hires_raw_bgr.shape[1] * scale_w))), max(180, int(round(hires_raw_bgr.shape[0] * scale_w)))),
+                                interpolation=cv2.INTER_AREA,
+                            )
+                            if scale_w < 0.999
+                            else hires_raw_bgr
+                        )
+                        ok_ov, ov_buf = cv2.imencode(".jpg", ov_img, [int(cv2.IMWRITE_JPEG_QUALITY), max(88, ctx.settings.capture.jpeg_quality)])
+                        if ok_ov:
+                            vlm_img_b64 = base64.b64encode(ov_buf.tobytes()).decode("ascii")
+                            hires_w, hires_h = int(ov_img.shape[1]), int(ov_img.shape[0])
 
                 if is_bridge_instant and wow_bridge_info:
                     # ZERO-VLM INSTANT FAST-PATH (<2ms instead of 14,000ms!):
@@ -783,6 +811,13 @@ class StreamWatcher:
                     width=hires_w,
                     height=hires_h,
                 )
+                atlas_res = ctx.game_atlas.analyze_frame(
+                    hires_raw_bgr,
+                    process_name=decision.foreground_process,
+                    window_title=decision.foreground_title,
+                    exe_path=decision.foreground_exe_path,
+                    ocr_worker=ctx.wow_ocr,
+                )
                 parsed, hires_vlm_ms = ctx.vlm.analyze_proactive(
                     hi_b64,
                     decision.foreground_title,
@@ -790,11 +825,13 @@ class StreamWatcher:
                     app_identity=effective_identity,
                     process_name=decision.foreground_process,
                     focus_prompt=app_hint.focus_prompt if app_hint else "",
+                    atlas_prompt_block=str(atlas_res.get("prompt_block") or "") if atlas_res else "",
                     extra_tags=app_hint.tags if app_hint else None,
                     vlm_prompts=ctx.get_active_vlm_prompts(overrides.get("vlm_prompts")),
                     ollama_url=ollama_url,
                     model=model_name,
                 )
+                merge_atlas_into_parsed(parsed, atlas_res)
 
             hires_total_ms = (time.perf_counter() - t_hi) * 1000.0
             self._last_trigger_at = time.time()
@@ -828,6 +865,9 @@ class StreamWatcher:
             if use_wow and wow_version:
                 event_payload["wow_version"] = wow_version
                 event_payload["wow_state"] = parsed.get("wow_state")
+            atlas_log = summarize_atlas_for_log(atlas_res)
+            if atlas_log:
+                event_payload["game_atlas"] = atlas_log
 
             with self._event_cond:
                 self._stats["triggers"] += 1
@@ -849,6 +889,7 @@ class StreamWatcher:
                     "wow_ocr_texts": wow_ocr_texts,
                     "wow_ocr_ms": wow_ocr_ms,
                     "wow_party_count": int(wow_party_info["count"]) if wow_party_info else -1,
+                    "game_atlas": atlas_log,
                     "scout_event": scout_res.get("event_type"),
                     "scout_reason": scout_res.get("reason"),
                     "scout_mode": used_mode,

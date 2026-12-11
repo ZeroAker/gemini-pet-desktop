@@ -31,8 +31,10 @@ let actionsService = null;
 let saveBoundsTimer = null;
 let proactiveWatchTimer = null;
 let streamPollTimer = null;
+let atlasJobTimer = null;
 let isProactiveTickRunning = false;
 let isStreamPollRunning = false;
+let isAtlasJobPollRunning = false;
 let lastProactiveEvalAt = 0;
 let lastProactiveWinKey = '';
 let lastObservedWinKey = '';
@@ -1003,6 +1005,18 @@ ipcMain.handle('vision:local-react', (event, payload) => {
   return visionService.generateLocalScreenReaction(payload || {});
 });
 
+ipcMain.handle('vision:atlas-job-complete', (event, payload) => {
+  if (!assertTrustedIpcSender(event)) {
+    throw new Error('未授權的 IPC 呼叫來源');
+  }
+  if (!visionService || typeof visionService.completeAtlasJob !== 'function') {
+    return { ok: false, error: '視覺服務尚未初始化' };
+  }
+  const jobId = payload && typeof payload.jobId === 'string' ? payload.jobId : '';
+  const result = payload && typeof payload.result === 'object' ? payload.result : {};
+  return visionService.completeAtlasJob(jobId, result);
+});
+
 ipcMain.handle('actions:execute', (event, actions) => {
   if (!assertTrustedIpcSender(event)) {
     throw new Error('未授權的 IPC 呼叫來源');
@@ -1036,6 +1050,24 @@ ipcMain.handle('actions:save-config', (event, cfg) => {
   }
   return actionsService.updateActionsConfig(cfg);
 });
+
+async function runAtlasJobPoll() {
+  if (isAtlasJobPollRunning || isQuitting || isSetupMode || !visionService) return;
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (typeof visionService.popAtlasJob !== 'function') return;
+
+  isAtlasJobPollRunning = true;
+  try {
+    const job = await visionService.popAtlasJob();
+    if (job && job.job_id && mainWindow && !mainWindow.isDestroyed() && !isSetupMode) {
+      mainWindow.webContents.send('vision:atlas-job', job);
+    }
+  } catch {
+    // ignore transient sidecar errors
+  } finally {
+    isAtlasJobPollRunning = false;
+  }
+}
 
 async function runStreamEventPoll() {
   if (isStreamPollRunning || isQuitting || isSetupMode || isExpandedState || !visionService) return;
@@ -1142,6 +1174,10 @@ app.on('before-quit', () => {
     clearInterval(streamPollTimer);
     streamPollTimer = null;
   }
+  if (atlasJobTimer) {
+    clearInterval(atlasJobTimer);
+    atlasJobTimer = null;
+  }
   if (visionService && typeof visionService.stop === 'function') {
     visionService.stop();
   }
@@ -1218,6 +1254,9 @@ app.whenReady().then(() => {
   streamPollTimer = setInterval(() => {
     runStreamEventPoll().catch(() => {});
   }, 2500);
+  atlasJobTimer = setInterval(() => {
+    runAtlasJobPoll().catch(() => {});
+  }, 3500);
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {

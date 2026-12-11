@@ -27,6 +27,12 @@ from vision.config import (
     parse_app_hints_list,
 )
 from vision.debug_ui import DEBUG_HTML
+from vision.game_atlas import (
+    GameAtlasStore,
+    crop_normalized_box,
+    merge_atlas_into_parsed,
+    summarize_atlas_for_log,
+)
 from vision.privacy import evaluate_privacy
 from vision.stream_watcher import StreamConfigStore, StreamWatcher
 from vision.vlm_client import LocalVlmClient, get_default_vlm_prompts_dict, normalize_vlm_prompts
@@ -88,6 +94,7 @@ class VisionServiceContext:
         self.wow_profile = WowProfileStore(self.workspace_dir)
         self.wow_samples = WowGoldenSampleStore(self.workspace_dir)
         self.wow_ocr = WinRtOcrWorker()
+        self.game_atlas = GameAtlasStore(self.workspace_dir)
         self.stream_config = StreamConfigStore(self.workspace_dir)
         self.capturer = GpuScreenCapturer(self.settings.capture)
         self.vlm = LocalVlmClient(self.settings.vlm)
@@ -281,6 +288,164 @@ class VisionServiceContext:
         with self._logs_lock:
             return self._frame_cache.get(frame_id)
 
+    def _decode_cached_raw_bgr(self, cached: dict[str, Any]):
+        raw_bgr = cached.get("raw_bgr")
+        if raw_bgr is not None:
+            return raw_bgr
+        import cv2
+        import numpy as np
+
+        arr = np.frombuffer(cached["raw_jpeg"], dtype=np.uint8)
+        return cv2.imdecode(arr, cv2.IMREAD_COLOR)
+
+    def handle_atlas_capture_cal(self, body: dict[str, Any]) -> dict[str, Any]:
+        self.reload_settings_if_changed()
+        delay_sec = 0.0
+        try:
+            delay_sec = max(0.0, min(10.0, float(body.get("delay_sec") or 0.0)))
+        except (TypeError, ValueError):
+            delay_sec = 0.0
+        if delay_sec > 0:
+            time.sleep(delay_sec)
+
+        extra_kw = body.get("privacy_keywords") if isinstance(body.get("privacy_keywords"), list) else None
+        decision = evaluate_privacy(self.settings.privacy, extra_keywords=extra_kw)
+        if decision.blocked:
+            return {"ok": False, "blocked": True, "reason": decision.reason, "app_title": decision.foreground_title}
+
+        img = self.capturer.capture(
+            decision,
+            detail=True,
+            max_width_override=1920,
+            max_height_override=1080,
+            crop_mode_override=self.settings.capture.crop_mode,
+            check_diff=False,
+            include_raw_bgr=True,
+        )
+        matched_prof = self.game_atlas.match_profile(
+            decision.foreground_process,
+            decision.foreground_title,
+            decision.foreground_exe_path,
+        )
+        game_id_override = str(body.get("game_id") or "").strip()
+        effective_gid = game_id_override or (matched_prof["id"] if matched_prof else "")
+        atlas_res = (
+            self.game_atlas.analyze_frame(
+                img.raw_bgr,
+                game_id_override=effective_gid,
+                ocr_worker=self.wow_ocr,
+                allow_auto_learn=False,
+            )
+            if (effective_gid and img.raw_bgr is not None)
+            else None
+        )
+        frame_id = self.store_cached_frame(
+            composite_b64=img.jpeg_b64,
+            raw_b64=img.jpeg_b64,
+            raw_bgr=img.raw_bgr,
+            wow_version=None,
+            app_title=decision.foreground_title,
+            width=img.width,
+            height=img.height,
+        )
+        return {
+            "ok": True,
+            "frame_id": frame_id,
+            "app_title": decision.foreground_title,
+            "process_name": decision.foreground_process,
+            "matched_game_id": matched_prof["id"] if matched_prof else "",
+            "width": img.width,
+            "height": img.height,
+            "atlas_result": atlas_res,
+        }
+
+    def handle_atlas_upsert_entry(self, body: dict[str, Any]) -> dict[str, Any]:
+        game_id = str(body.get("game_id") or "").strip()
+        if not game_id:
+            return {"ok": False, "error": "缺少 game_id"}
+        name = str(body.get("name") or "").strip()
+        if not name:
+            return {"ok": False, "error": "請填寫角色／物件名稱"}
+
+        crop_bgr = None
+        frame_id = str(body.get("frame_id") or "").strip()
+        box = body.get("box")
+        roi_slot = str(body.get("roi_slot") or "").strip().upper()
+        if frame_id:
+            cached = self.get_cached_frame(frame_id)
+            if not cached:
+                return {"ok": False, "error": "找不到該快取截圖，請重新擷取畫面"}
+            raw_bgr = self._decode_cached_raw_bgr(cached)
+            if raw_bgr is None:
+                return {"ok": False, "error": "無法解碼快取截圖"}
+            target_box = None
+            if isinstance(box, list) and len(box) == 4:
+                target_box = [int(round(float(v))) for v in box]
+            elif roi_slot:
+                prof = self.game_atlas.get_profile(game_id)
+                if prof and roi_slot in (prof.get("rois") or {}):
+                    target_box = prof["rois"][roi_slot]
+            if target_box:
+                crop_bgr = crop_normalized_box(raw_bgr, target_box)
+                if crop_bgr is None:
+                    return {"ok": False, "error": "裁切範圍無效，請重新框選"}
+
+        saved = self.game_atlas.upsert_entity(
+            game_id=game_id,
+            name=name,
+            category=str(body.get("category") or "character"),
+            aliases=body.get("aliases"),
+            lore=str(body.get("lore") or ""),
+            tags=body.get("tags"),
+            crop_bgr=crop_bgr,
+            entity_id=str(body.get("entity_id") or ""),
+        )
+        return {"ok": True, "entity": saved}
+
+    def handle_atlas_test_match(self, body: dict[str, Any]) -> dict[str, Any]:
+        frame_id = str(body.get("frame_id") or "").strip()
+        game_id = str(body.get("game_id") or "").strip()
+        if not frame_id or not game_id:
+            return {"ok": False, "error": "缺少 frame_id 或 game_id"}
+        cached = self.get_cached_frame(frame_id)
+        if not cached:
+            return {"ok": False, "error": "找不到快取畫面，請先擷取遊戲畫面"}
+        raw_bgr = self._decode_cached_raw_bgr(cached)
+        if raw_bgr is None:
+            return {"ok": False, "error": "無法解碼快取畫面"}
+        res = self.game_atlas.analyze_frame(
+            raw_bgr,
+            game_id_override=game_id,
+            ocr_worker=self.wow_ocr,
+            allow_auto_learn=False,
+        )
+        if not res:
+            return {"ok": False, "error": f"找不到遊戲設定檔：{game_id}"}
+        return res
+
+    def handle_atlas_trigger_auto_cal(self, body: dict[str, Any]) -> dict[str, Any]:
+        game_id = str(body.get("game_id") or "").strip()
+        frame_id = str(body.get("frame_id") or "").strip()
+        prof = self.game_atlas.get_profile(game_id)
+        if not prof:
+            return {"ok": False, "error": f"找不到遊戲設定檔：{game_id}"}
+        raw_bgr = None
+        if frame_id:
+            cached = self.get_cached_frame(frame_id)
+            if cached:
+                raw_bgr = self._decode_cached_raw_bgr(cached)
+        if raw_bgr is None:
+            return {"ok": False, "error": "請先擷取一張遊戲畫面（點「3 秒後擷取」或「立即擷取」）"}
+        queued = self.game_atlas.enqueue_auto_calibrate(
+            prof,
+            raw_bgr,
+            process_name=(prof.get("match_process") or [""])[0],
+            force=True,
+        )
+        if not queued:
+            return {"ok": False, "error": "畫面過暗／空白，無法執行自動框選"}
+        return {"ok": True, "queued": queued}
+
     def handle_wow_capture_cal(self, body: dict[str, Any]) -> dict[str, Any]:
         self.reload_settings_if_changed()
         extra_kw = body.get("privacy_keywords") if isinstance(body.get("privacy_keywords"), list) else None
@@ -467,6 +632,15 @@ class VisionServiceContext:
         )
         wow_profile = self.wow_profile.load() if wow_version else None
         use_wow = bool(wow_version and wow_profile and wow_profile.get("enabled", True))
+        atlas_profile = (
+            None
+            if use_wow
+            else self.game_atlas.match_profile(
+                decision.foreground_process,
+                decision.foreground_title,
+                decision.foreground_exe_path,
+            )
+        )
 
         img = self.capturer.capture(
             decision,
@@ -475,7 +649,7 @@ class VisionServiceContext:
             max_height_override=int(max_h) if isinstance(max_h, (int, float)) and max_h > 0 else None,
             crop_mode_override=str(crop_mode) if crop_mode else None,
             check_diff=False,
-            include_raw_bgr=use_wow,
+            include_raw_bgr=use_wow or bool(atlas_profile),
         )
 
         # If caller explicitly requests cloud_vision, return the privacy-cropped JPEG without running local VLM
@@ -512,6 +686,7 @@ class VisionServiceContext:
         wow_party_info: dict[str, Any] | None = None
         wow_resource_info: dict[str, Any] | None = None
         wow_bridge_info: dict[str, Any] | None = None
+        atlas_res: dict[str, Any] | None = None
 
         if use_wow and wow_version and wow_profile is not None:
             ver_rois = (wow_profile.get("rois") or {}).get(wow_version) or {}
@@ -538,8 +713,8 @@ class VisionServiceContext:
                     vlm_img_b64, vlm_w, vlm_h, wow_roi_slots = build_wow_composite_image(
                         img.raw_bgr,
                         comp_rois,
-                        overview_max_width=min(960 if wow_bridge_info else 1280, img.width),
-                        overview_max_height=min(540 if wow_bridge_info else 720, img.height),
+                        overview_max_width=min(1280, img.width),
+                        overview_max_height=min(720, img.height),
                         jpeg_quality=max(88, self.settings.capture.jpeg_quality),
                         use_hud_strip=bool(wow_profile.get("use_hud_strip", True)) and bool(comp_rois),
                         party_info=wow_party_info,
@@ -583,11 +758,18 @@ class VisionServiceContext:
             frame_id = self.store_cached_frame(
                 composite_b64=img.jpeg_b64,
                 raw_b64=img.jpeg_b64,
+                raw_bgr=img.raw_bgr,
                 wow_version=wow_version,
                 app_title=effective_identity or decision.foreground_title,
                 width=img.width,
                 height=img.height,
             )
+            if atlas_profile and img.raw_bgr is not None:
+                atlas_res = self.game_atlas.analyze_frame(
+                    img.raw_bgr,
+                    game_id_override=atlas_profile["id"],
+                    ocr_worker=self.wow_ocr,
+                )
             parsed, vlm_ms = self.vlm.analyze_capture(
                 img.jpeg_b64,
                 decision.foreground_title,
@@ -595,11 +777,13 @@ class VisionServiceContext:
                 app_identity=effective_identity,
                 process_name=decision.foreground_process,
                 focus_prompt=app_hint.focus_prompt if app_hint else "",
+                atlas_prompt_block=str(atlas_res.get("prompt_block") or "") if atlas_res else "",
                 extra_tags=app_hint.tags if app_hint else None,
                 vlm_prompts=self.get_active_vlm_prompts(body.get("vlm_prompts")),
                 ollama_url=str(body.get("ollama_url") or "") or None,
                 model=str(body.get("model") or "") or None,
             )
+            merge_atlas_into_parsed(parsed, atlas_res)
 
         total_ms = (time.perf_counter() - t0) * 1000.0
         logger.info(
@@ -629,6 +813,9 @@ class VisionServiceContext:
         if use_wow and wow_version:
             result["wow_version"] = wow_version
             result["wow_state"] = parsed.get("wow_state")
+        atlas_log = summarize_atlas_for_log(atlas_res)
+        if atlas_log:
+            result["game_atlas"] = atlas_log
         self.record_log(
             {
                 "kind": "capture",
@@ -641,6 +828,7 @@ class VisionServiceContext:
                 "wow_ocr_texts": wow_ocr_texts,
                 "wow_ocr_ms": wow_ocr_ms,
                 "wow_party_count": int(wow_party_info["count"]) if wow_party_info else -1,
+                "game_atlas": atlas_log,
                 "app_title": effective_identity or decision.foreground_title,
                 "exe_path": decision.foreground_exe_path,
                 "hint_matched": app_hint.display_name if app_hint else "",
@@ -686,6 +874,15 @@ class VisionServiceContext:
         )
         wow_profile = self.wow_profile.load() if wow_version else None
         use_wow = bool(wow_version and wow_profile and wow_profile.get("enabled", True))
+        atlas_profile = (
+            None
+            if use_wow
+            else self.game_atlas.match_profile(
+                decision.foreground_process,
+                decision.foreground_title,
+                decision.foreground_exe_path,
+            )
+        )
 
         img = self.capturer.capture(
             decision,
@@ -694,7 +891,7 @@ class VisionServiceContext:
             max_height_override=int(max_h) if isinstance(max_h, (int, float)) and max_h > 0 else None,
             crop_mode_override=str(crop_mode) if crop_mode else None,
             check_diff=True,
-            include_raw_bgr=use_wow,
+            include_raw_bgr=use_wow or bool(atlas_profile),
         )
 
         # Skip Ollama completely if the screen has not meaningfully changed (0 GPU waste)
@@ -731,6 +928,7 @@ class VisionServiceContext:
         wow_party_info: dict[str, Any] | None = None
         wow_resource_info: dict[str, Any] | None = None
         wow_bridge_info: dict[str, Any] | None = None
+        atlas_res: dict[str, Any] | None = None
 
         if use_wow and wow_version and wow_profile is not None:
             ver_rois = (wow_profile.get("rois") or {}).get(wow_version) or {}
@@ -757,8 +955,8 @@ class VisionServiceContext:
                     vlm_img_b64, vlm_w, vlm_h, wow_roi_slots = build_wow_composite_image(
                         img.raw_bgr,
                         comp_rois,
-                        overview_max_width=min(960 if wow_bridge_info else 1152, img.width),
-                        overview_max_height=min(540 if wow_bridge_info else 648, img.height),
+                        overview_max_width=min(1280 if wow_bridge_info else 1152, img.width),
+                        overview_max_height=min(720 if wow_bridge_info else 648, img.height),
                         jpeg_quality=max(88, self.settings.capture.jpeg_quality),
                         use_hud_strip=bool(wow_profile.get("use_hud_strip", True)) and bool(comp_rois),
                         party_info=wow_party_info,
@@ -802,11 +1000,18 @@ class VisionServiceContext:
             frame_id = self.store_cached_frame(
                 composite_b64=img.jpeg_b64,
                 raw_b64=img.jpeg_b64,
+                raw_bgr=img.raw_bgr,
                 wow_version=wow_version,
                 app_title=effective_identity or decision.foreground_title,
                 width=img.width,
                 height=img.height,
             )
+            if atlas_profile and img.raw_bgr is not None:
+                atlas_res = self.game_atlas.analyze_frame(
+                    img.raw_bgr,
+                    game_id_override=atlas_profile["id"],
+                    ocr_worker=self.wow_ocr,
+                )
             parsed, vlm_ms = self.vlm.analyze_proactive(
                 img.jpeg_b64,
                 decision.foreground_title,
@@ -814,11 +1019,13 @@ class VisionServiceContext:
                 app_identity=effective_identity,
                 process_name=decision.foreground_process,
                 focus_prompt=app_hint.focus_prompt if app_hint else "",
+                atlas_prompt_block=str(atlas_res.get("prompt_block") or "") if atlas_res else "",
                 extra_tags=app_hint.tags if app_hint else None,
                 vlm_prompts=self.get_active_vlm_prompts(body.get("vlm_prompts")),
                 ollama_url=str(body.get("ollama_url") or "") or None,
                 model=str(body.get("model") or "") or None,
             )
+            merge_atlas_into_parsed(parsed, atlas_res)
 
         total_ms = (time.perf_counter() - t0) * 1000.0
         logger.info(
@@ -850,6 +1057,9 @@ class VisionServiceContext:
         if use_wow and wow_version:
             result["wow_version"] = wow_version
             result["wow_state"] = parsed.get("wow_state")
+        atlas_log = summarize_atlas_for_log(atlas_res)
+        if atlas_log:
+            result["game_atlas"] = atlas_log
         self.record_log(
             {
                 "kind": "proactive",
@@ -862,6 +1072,7 @@ class VisionServiceContext:
                 "wow_ocr_texts": wow_ocr_texts,
                 "wow_ocr_ms": wow_ocr_ms,
                 "wow_party_count": int(wow_party_info["count"]) if wow_party_info else -1,
+                "game_atlas": atlas_log,
                 "sensitivity": sensitivity,
                 "app_title": effective_identity or decision.foreground_title,
                 "exe_path": decision.foreground_exe_path,
@@ -982,6 +1193,63 @@ def make_handler(ctx: VisionServiceContext, server_ref: list[ThreadingHTTPServer
                     force_ref = True
                 self._send_json(200, ctx.get_live_wow_telemetry(force_refresh=force_ref))
                 return
+            if path_only == "/v1/vision/atlas/profiles":
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "profiles": ctx.game_atlas.list_profiles_summary(),
+                        "profiles_path": str(ctx.game_atlas.profiles_path),
+                    },
+                )
+                return
+            if path_only == "/v1/vision/atlas/entries":
+                qs = parse_qs(query_str)
+                gid = str((qs.get("game_id") or [""])[0]).strip()
+                if not gid:
+                    profs = ctx.game_atlas.load_profiles()
+                    gid = profs[0]["id"] if profs else "nte"
+                entries = ctx.game_atlas.load_entities(gid)
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "game_id": gid,
+                        "count": len(entries),
+                        "entries": entries,
+                        "atlas_path": str(ctx.game_atlas._entities_path(gid)),
+                    },
+                )
+                return
+            if path_only.startswith("/v1/vision/atlas/image/"):
+                rest = path_only[len("/v1/vision/atlas/image/") :].strip("/")
+                parts = rest.split("/", 1)
+                if len(parts) != 2:
+                    self._send_json(400, {"ok": False, "error": "Invalid image path"})
+                    return
+                raw = ctx.game_atlas.get_image_bytes(parts[0], parts[1])
+                if not raw:
+                    self._send_json(404, {"ok": False, "error": "Atlas image not found"})
+                    return
+                self._send_jpeg(raw)
+                return
+            if path_only == "/v1/vision/atlas/candidates":
+                qs = parse_qs(query_str)
+                gid = str((qs.get("game_id") or [""])[0]).strip()
+                self._send_json(200, ctx.game_atlas.get_automation_status(gid))
+                return
+            if path_only.startswith("/v1/vision/atlas/pending-image/"):
+                rest = path_only[len("/v1/vision/atlas/pending-image/") :].strip("/")
+                parts = rest.split("/", 1)
+                if len(parts) != 2:
+                    self._send_json(400, {"ok": False, "error": "Invalid pending image path"})
+                    return
+                raw = ctx.game_atlas.get_pending_image_bytes(parts[0], parts[1])
+                if not raw:
+                    self._send_json(404, {"ok": False, "error": "Pending image not found"})
+                    return
+                self._send_jpeg(raw)
+                return
             if path_only == "/v1/vision/wow/profile":
                 self._send_json(
                     200,
@@ -1031,6 +1299,7 @@ def make_handler(ctx: VisionServiceContext, server_ref: list[ThreadingHTTPServer
                 status["captureBackend"] = ctx.capturer.backend_name
                 status["cropMode"] = ctx.settings.capture.crop_mode
                 status["wowSamplesCount"] = len(ctx.wow_samples.list_samples())
+                status["atlasEntitiesCount"] = sum(p.get("entity_count", 0) for p in ctx.game_atlas.list_profiles_summary())
                 status["streamActive"] = stream_st["active"]
                 status["streamMode"] = stream_st["config"]["stage1_mode"]
                 status["ok"] = True
@@ -1065,6 +1334,39 @@ def make_handler(ctx: VisionServiceContext, server_ref: list[ThreadingHTTPServer
                     self._send_json(200, ctx.handle_capture(body))
                 elif path_only == "/v1/vision/proactive-check":
                     self._send_json(200, ctx.handle_proactive_check(body))
+                elif path_only == "/v1/vision/atlas/profile":
+                    saved = ctx.game_atlas.save_profile(body)
+                    self._send_json(200, {"ok": True, "profile": saved, "profiles": ctx.game_atlas.list_profiles_summary()})
+                elif path_only == "/v1/vision/atlas/capture-cal":
+                    self._send_json(200, ctx.handle_atlas_capture_cal(body))
+                elif path_only == "/v1/vision/atlas/entries":
+                    self._send_json(200, ctx.handle_atlas_upsert_entry(body))
+                elif path_only == "/v1/vision/atlas/entries/delete":
+                    gid = str(body.get("game_id") or "").strip()
+                    eid = str(body.get("entity_id") or "").strip()
+                    img_name = str(body.get("image_name") or "").strip()
+                    deleted = ctx.game_atlas.delete_entity(gid, eid, image_name=img_name)
+                    self._send_json(200, {"ok": deleted})
+                elif path_only == "/v1/vision/atlas/test-match":
+                    self._send_json(200, ctx.handle_atlas_test_match(body))
+                elif path_only == "/v1/vision/atlas/trigger-auto-cal":
+                    self._send_json(200, ctx.handle_atlas_trigger_auto_cal(body))
+                elif path_only == "/v1/vision/atlas/jobs/pop":
+                    job = ctx.game_atlas.pop_next_job()
+                    self._send_json(200, {"ok": True, "job": job})
+                elif path_only == "/v1/vision/atlas/jobs/complete":
+                    jid = str(body.get("job_id") or "").strip()
+                    res_obj = body.get("result") if isinstance(body.get("result"), dict) else {}
+                    self._send_json(200, ctx.game_atlas.complete_job(jid, res_obj))
+                elif path_only == "/v1/vision/atlas/candidates/approve":
+                    gid = str(body.get("game_id") or "").strip()
+                    cid = str(body.get("candidate_id") or "").strip()
+                    overrides = body.get("overrides") if isinstance(body.get("overrides"), dict) else None
+                    self._send_json(200, ctx.game_atlas.approve_candidate(gid, cid, overrides))
+                elif path_only == "/v1/vision/atlas/candidates/dismiss":
+                    gid = str(body.get("game_id") or "").strip()
+                    cid = str(body.get("candidate_id") or "").strip()
+                    self._send_json(200, {"ok": ctx.game_atlas.dismiss_candidate(gid, cid)})
                 elif path_only == "/v1/vision/wow/profile":
                     saved = ctx.wow_profile.save(body)
                     self._send_json(
