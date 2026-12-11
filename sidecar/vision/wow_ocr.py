@@ -109,7 +109,7 @@ _CJK_SPACE_RE = re.compile(r"(?<=[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef])\s+(?
 _CJK_NUM_SPACE_RE = re.compile(r"(?<=[\u4e00-\u9fff])\s+(?=[0-9%])|(?<=[0-9%])\s+(?=[\u4e00-\u9fff])")
 _NUM_PCT_SPACE_RE = re.compile(r"(?<=[0-9])\s+(?=%)")
 
-OCR_ROI_SLOTS = ("PLAYER", "TARGET", "ZONE", "DPS", "ALERT")
+OCR_ROI_SLOTS = ("PLAYER", "TARGET", "ZONE", "DPS", "ALERT", "RESOURCE")
 
 
 def clean_ocr_cjk_text(raw: str, max_len: int = 160) -> str:

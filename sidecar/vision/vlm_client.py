@@ -12,6 +12,7 @@ from vision.privacy import redact_sensitive_text
 from vision.wow_vision import (
     WOW_GROUP_MODES,
     WOW_MOOD_HINTS,
+    WOW_PET_STATUSES,
     WOW_PLAYER_STATUSES,
     WOW_SCENE_MODES,
     WOW_TARGET_KINDS,
@@ -68,14 +69,24 @@ _WOW_BASE_PROPERTIES: dict[str, Any] = {
         },
         "required": ["name", "hp_pct", "resource_pct", "status"],
     },
+    "pet": {
+        "type": "object",
+        "properties": {
+            "present": {"type": "boolean"},
+            "hp_pct": {"type": "integer"},
+            "status": {"type": "string", "enum": WOW_PET_STATUSES},
+        },
+        "required": ["present", "hp_pct", "status"],
+    },
     "target_entity": {
         "type": "object",
         "properties": {
             "name": {"type": "string"},
             "kind": {"type": "string", "enum": WOW_TARGET_KINDS},
             "hp_pct": {"type": "integer"},
+            "target_of_target": {"type": "string"},
         },
-        "required": ["name", "kind", "hp_pct"],
+        "required": ["name", "kind", "hp_pct", "target_of_target"],
     },
     "group_mode": {"type": "string", "enum": WOW_GROUP_MODES},
     "highlight_event": {"type": "string"},
@@ -90,6 +101,7 @@ WOW_CAPTURE_SCHEMA: dict[str, Any] = {
         "scene_mode",
         "zone_name",
         "player_self",
+        "pet",
         "target_entity",
         "group_mode",
         "highlight_event",
@@ -109,6 +121,7 @@ WOW_PROACTIVE_SCHEMA: dict[str, Any] = {
         "scene_mode",
         "zone_name",
         "player_self",
+        "pet",
         "target_entity",
         "group_mode",
         "highlight_event",
@@ -161,11 +174,13 @@ WOW_SYSTEM_PROMPT_BASE = (
     "CRITICAL ANTI-CONFUSION RULES:\n"
     "1) If the image contains a top '4K ZOOM' HUD strip and colored labeled boxes ([PLAYER], [TARGET], [ZONE], [DPS], [PARTY], [ALERT]), "
     "read EACH JSON field STRICTLY from its designated labeled box:\n"
-    "   - player_self: ONLY read from [PLAYER]. NEVER copy a boss/enemy/NPC/party-member name into player_self.name! If unreadable, set name='' and hp_pct=-1.\n"
-    "   - target_entity: ONLY read from [TARGET]. If no target is selected or unreadable, set name='', kind='none', hp_pct=-1.\n"
+    "   - player_self & pet: Read ONLY from [PLAYER]. The LARGER main unit frame with the player's portrait & name is player_self (NEVER copy a boss/enemy/NPC/party-member or pet HP into player_self!). "
+    "If a SMALLER secondary pet unit frame is visible beside/below the main frame inside [PLAYER], report it ONLY under pet (present=true, hp_pct, status='normal'|'low_hp'|'dead'); otherwise set pet.present=false, hp_pct=-1, status='none'.\n"
+    "   - target_entity & target_of_target: Read ONLY from [TARGET]. The larger main unit frame is target_entity (if none/unreadable: name='', kind='none', hp_pct=-1, target_of_target=''). "
+    "If a smaller sub-frame (Target of Target / ToT) appears at the bottom-right inside [TARGET], put its character/unit name into target_entity.target_of_target (especially note in highlight_event if a hostile mob/boss is targeting the player = OT/仇恨轉移!).\n"
     "   - zone_name: ONLY read from [ZONE] (top-right minimap header or world map title). If unreadable, set ''.\n"
     "   - group_mode: Check [PARTY] / raid frames (solo vs party_5 vs raid).\n"
-    "   - highlight_event: Pick the single most interesting concrete gameplay detail from [DPS], [ALERT], [TARGET], or [PLAYER] (e.g. DPS rank, rare/boss HP%, purple loot, Need/Greed roll, low HP/OOM, dead/ghost, AH browsing). Leave '' if nothing notable.\n"
+    "   - highlight_event: Pick the single most interesting concrete gameplay detail from [DPS], [ALERT], [TARGET], [PLAYER], or local resource sensor (e.g. OT aggro on player, pet low HP/dead, low mana/OOM, DPS rank, rare/boss HP%, purple loot, Need/Greed roll, dead/ghost, AH browsing). Leave '' if nothing notable.\n"
     "2) Use the bottom annotated overview to determine scene_mode accurately (combat, dungeon_raid, city_idle, open_world_travel, auction_house, dead_ghost, loot_roll, menu_bag, loading_or_charselect).\n"
     "3) NEVER invent unreadable text or guess durations. Return ONLY valid JSON matching the schema."
 )
@@ -517,6 +532,7 @@ class LocalVlmClient:
         active_roi_slots: list[str],
         ocr_texts: dict[str, str] | None = None,
         party_info: dict[str, Any] | None = None,
+        resource_info: dict[str, Any] | None = None,
         few_shot_samples: list[dict[str, Any]] | None = None,
         proactive: bool = False,
         sensitivity: str = "balanced",
@@ -542,10 +558,11 @@ class LocalVlmClient:
                 "USER'S OWN CHARACTER ROSTER (ONLY these names belong to player_self; any other character name is a teammate, NPC, or enemy):\n"
                 + "\n".join(roster_lines)
             )
-        if active_roi_slots:
+        hud_zoom_slots = [s for s in active_roi_slots if s != "RESOURCE"]
+        if hud_zoom_slots:
             sys_parts.append(
                 "CALIBRATED HUD ROI LABELS PRESENT IN IMAGE: "
-                + ", ".join(f"[{s}]" for s in active_roi_slots)
+                + ", ".join(f"[{s}]" for s in hud_zoom_slots)
                 + ". Prioritize reading these 4K ZOOM panels at the top of the image."
             )
         if ocr_texts:
@@ -563,6 +580,13 @@ class LocalVlmClient:
                 f"OPENCV DETERMINISTIC [PARTY] COLOR-BLOCK COUNT: {p_cnt} unit frame(s) detected (group_mode={p_mode}, confidence={p_conf}). "
                 "STRICT GROUP RULE: count <= 1 is solo (單人); 1 < count <= 5 is party_5 (隊伍, e.g. '3人隊伍'/'5人隊伍'); count > 5 is raid (團隊, e.g. '20人團隊'/'40人團隊'). "
                 "Use this exact headcount and rule; do NOT miscount colored raid blocks!"
+            )
+        if resource_info and int(resource_info.get("pct", -1)) >= 0:
+            r_disp = str(resource_info.get("display") or "").strip()
+            r_pct = int(resource_info["pct"])
+            sys_parts.append(
+                f"LOCAL OPENCV+OCR [RESOURCE] BAR SENSOR: {r_disp} (resource_pct={r_pct}). "
+                "Trust this exact resource percentage and value for player_self.resource_pct; mention low mana/OOM in highlight_event if mana <= 25%."
             )
 
         prompts = normalize_vlm_prompts(vlm_prompts)
@@ -625,6 +649,7 @@ class LocalVlmClient:
             wow_version,
             profile,
             party_info=party_info,
+            resource_info=resource_info,
         )
         should_react = bool(raw_parsed.get("should_react", True)) if proactive else True
         if proactive and sens_key == "chatty" and wow_state["scene_mode"] != "loading_or_charselect":

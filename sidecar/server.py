@@ -36,6 +36,7 @@ from vision.wow_vision import (
     build_party_debug_image,
     build_wow_composite_image,
     detect_wow_party_blocks,
+    detect_wow_resource_bar,
     detect_wow_version,
     sanitize_wow_profile,
 )
@@ -277,6 +278,11 @@ class VisionServiceContext:
         use_strip = bool(body.get("use_hud_strip", True))
         party_info = detect_wow_party_blocks(raw_bgr, rois.get("PARTY")) if "PARTY" in rois else None
         ocr_texts, ocr_ms = self.wow_ocr.read_wow_rois(raw_bgr, rois)
+        resource_info = (
+            detect_wow_resource_bar(raw_bgr, rois.get("RESOURCE"), ocr_texts.get("RESOURCE", ""))
+            if "RESOURCE" in rois
+            else None
+        )
         b64, w, h, slots = build_wow_composite_image(
             raw_bgr,
             rois,
@@ -301,6 +307,7 @@ class VisionServiceContext:
             "party_rows": int(party_info.get("rows", 0)) if party_info else 0,
             "party_confidence": party_info.get("confidence") if party_info else "none",
             "party_debug_base64": party_debug_b64,
+            "resource_info": resource_info,
         }
 
     def record_log(self, entry: dict[str, Any]) -> None:
@@ -427,12 +434,18 @@ class VisionServiceContext:
         wow_ocr_texts: dict[str, str] = {}
         wow_ocr_ms = 0.0
         wow_party_info: dict[str, Any] | None = None
+        wow_resource_info: dict[str, Any] | None = None
 
         if use_wow and wow_version and wow_profile is not None:
             ver_rois = (wow_profile.get("rois") or {}).get(wow_version) or {}
             if ver_rois and img.raw_bgr is not None:
                 wow_party_info = detect_wow_party_blocks(img.raw_bgr, ver_rois.get("PARTY")) if "PARTY" in ver_rois else None
                 wow_ocr_texts, wow_ocr_ms = self.wow_ocr.read_wow_rois(img.raw_bgr, ver_rois)
+                wow_resource_info = (
+                    detect_wow_resource_bar(img.raw_bgr, ver_rois.get("RESOURCE"), wow_ocr_texts.get("RESOURCE", ""))
+                    if "RESOURCE" in ver_rois
+                    else None
+                )
                 vlm_img_b64, vlm_w, vlm_h, wow_roi_slots = build_wow_composite_image(
                     img.raw_bgr,
                     ver_rois,
@@ -464,6 +477,7 @@ class VisionServiceContext:
                 active_roi_slots=wow_roi_slots,
                 ocr_texts=wow_ocr_texts,
                 party_info=wow_party_info,
+                resource_info=wow_resource_info,
                 few_shot_samples=few_shots,
                 proactive=False,
                 user_prompt=user_prompt,
@@ -621,12 +635,18 @@ class VisionServiceContext:
         wow_ocr_texts: dict[str, str] = {}
         wow_ocr_ms = 0.0
         wow_party_info: dict[str, Any] | None = None
+        wow_resource_info: dict[str, Any] | None = None
 
         if use_wow and wow_version and wow_profile is not None:
             ver_rois = (wow_profile.get("rois") or {}).get(wow_version) or {}
             if ver_rois and img.raw_bgr is not None:
                 wow_party_info = detect_wow_party_blocks(img.raw_bgr, ver_rois.get("PARTY")) if "PARTY" in ver_rois else None
                 wow_ocr_texts, wow_ocr_ms = self.wow_ocr.read_wow_rois(img.raw_bgr, ver_rois)
+                wow_resource_info = (
+                    detect_wow_resource_bar(img.raw_bgr, ver_rois.get("RESOURCE"), wow_ocr_texts.get("RESOURCE", ""))
+                    if "RESOURCE" in ver_rois
+                    else None
+                )
                 vlm_img_b64, vlm_w, vlm_h, wow_roi_slots = build_wow_composite_image(
                     img.raw_bgr,
                     ver_rois,
@@ -658,6 +678,7 @@ class VisionServiceContext:
                 active_roi_slots=wow_roi_slots,
                 ocr_texts=wow_ocr_texts,
                 party_info=wow_party_info,
+                resource_info=wow_resource_info,
                 few_shot_samples=few_shots,
                 proactive=True,
                 sensitivity=sensitivity,

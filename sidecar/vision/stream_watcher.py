@@ -13,7 +13,12 @@ import cv2
 import numpy as np
 
 from vision.privacy import evaluate_privacy
-from vision.wow_vision import build_wow_composite_image, detect_wow_party_blocks, detect_wow_version
+from vision.wow_vision import (
+    build_wow_composite_image,
+    detect_wow_party_blocks,
+    detect_wow_resource_bar,
+    detect_wow_version,
+)
 
 logger = logging.getLogger("vision.stream")
 
@@ -592,12 +597,18 @@ class StreamWatcher:
             wow_ocr_texts: dict[str, str] = {}
             wow_ocr_ms = 0.0
             wow_party_info: dict[str, Any] | None = None
+            wow_resource_info: dict[str, Any] | None = None
 
             if use_wow and wow_version and wow_profile is not None:
                 vlm_img_b64 = hires_base_b64
                 if ver_rois and hires_raw_bgr is not None:
                     wow_party_info = detect_wow_party_blocks(hires_raw_bgr, ver_rois.get("PARTY")) if "PARTY" in ver_rois else None
                     wow_ocr_texts, wow_ocr_ms = ctx.wow_ocr.read_wow_rois(hires_raw_bgr, ver_rois)
+                    wow_resource_info = (
+                        detect_wow_resource_bar(hires_raw_bgr, ver_rois.get("RESOURCE"), wow_ocr_texts.get("RESOURCE", ""))
+                        if "RESOURCE" in ver_rois
+                        else None
+                    )
                     vlm_img_b64, hires_w, hires_h, wow_roi_slots = build_wow_composite_image(
                         hires_raw_bgr,
                         ver_rois,
@@ -629,6 +640,7 @@ class StreamWatcher:
                     active_roi_slots=wow_roi_slots,
                     ocr_texts=wow_ocr_texts,
                     party_info=wow_party_info,
+                    resource_info=wow_resource_info,
                     few_shot_samples=few_shots,
                     proactive=True,
                     sensitivity=sensitivity,

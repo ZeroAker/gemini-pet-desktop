@@ -432,12 +432,13 @@ DEBUG_HTML = """<!DOCTYPE html>
 
   <script>
     const SLOT_META = {
-      PLAYER: { zh: '操作角色', color: '#50e678' },
-      TARGET: { zh: '目標/Boss', color: '#ff5f5f' },
-      ZONE:   { zh: '區域/地圖', color: '#4bd7f5' },
-      DPS:    { zh: '輸出統計', color: '#ffaf46' },
-      PARTY:  { zh: '隊伍框架', color: '#c882eb' },
-      ALERT:  { zh: '拾取/警報', color: '#f5eb46' }
+      PLAYER:   { zh: '操作角色(可包寵物)', color: '#50e678' },
+      TARGET:   { zh: '目標/Boss(含ToT)', color: '#ff5f5f' },
+      ZONE:     { zh: '區域/地圖', color: '#4bd7f5' },
+      DPS:      { zh: '輸出統計', color: '#ffaf46' },
+      PARTY:    { zh: '隊伍框架', color: '#c882eb' },
+      ALERT:    { zh: '拾取/警報', color: '#f5eb46' },
+      RESOURCE: { zh: '資源條(純CV+OCR)', color: '#4b9bff' }
     };
 
     const statusLine = document.getElementById('statusLine');
@@ -1001,6 +1002,9 @@ DEBUG_HTML = """<!DOCTYPE html>
         const modeZh = data.party_count <= 1 ? '單人' : (data.party_count <= 5 ? '隊伍' : '團隊');
         const gridStr = (data.party_cols && data.party_rows) ? ` · ${data.party_cols}欄×${data.party_rows}列` : '';
         parts.push(`👥 [PARTY] OpenCV 色塊偵測：${data.party_count} 人 (${modeZh}${gridStr} · 信心度 ${data.party_confidence})`);
+      }
+      if (data.resource_info && data.resource_info.pct != null && data.resource_info.pct >= 0) {
+        parts.push(`💧 [RESOURCE] 純本地 CV+OCR（唔佔拼圖）：${data.resource_info.display}`);
       }
       const partyWrap = document.getElementById('partyDebugWrap');
       if (data.party_debug_base64) {

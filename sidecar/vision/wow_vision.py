@@ -21,39 +21,52 @@ WOW_VERSIONS = ("forever", "retail")
 WOW_ROI_SLOTS: dict[str, dict[str, Any]] = {
     "PLAYER": {
         "label": "PLAYER",
-        "zh": "操作角色 (自己血條/名)",
+        "zh": "操作角色 (自己血條/可包埋寵物)",
         "color_bgr": (120, 230, 80),
         "color_hex": "#50e678",
+        "in_hud_strip": True,
     },
     "TARGET": {
         "label": "TARGET",
-        "zh": "目標 (敵人/Boss/NPC)",
+        "zh": "目標 (敵人/Boss＋ToT)",
         "color_bgr": (95, 95, 255),
         "color_hex": "#ff5f5f",
+        "in_hud_strip": True,
     },
     "ZONE": {
         "label": "ZONE",
         "zh": "區域/小地圖標題",
         "color_bgr": (245, 215, 75),
         "color_hex": "#4bd7f5",
+        "in_hud_strip": True,
     },
     "DPS": {
         "label": "DPS",
         "zh": "輸出/治療統計 (Details)",
         "color_bgr": (70, 175, 255),
         "color_hex": "#ffaf46",
+        "in_hud_strip": True,
     },
     "PARTY": {
         "label": "PARTY",
         "zh": "隊伍/團隊框架",
         "color_bgr": (235, 130, 200),
         "color_hex": "#c882eb",
+        "in_hud_strip": True,
     },
     "ALERT": {
         "label": "ALERT",
         "zh": "拾取/警報/對話區",
         "color_bgr": (70, 235, 245),
         "color_hex": "#f5eb46",
+        "in_hud_strip": True,
+    },
+    "RESOURCE": {
+        "label": "RESOURCE",
+        "zh": "資源條 (純CV+OCR，唔佔拼圖)",
+        "color_bgr": (255, 155, 75),
+        "color_hex": "#4b9bff",
+        "in_hud_strip": False,
     },
 }
 
@@ -103,6 +116,8 @@ WOW_TARGET_KINDS = [
     "player",
     "none",
 ]
+
+WOW_PET_STATUSES = ["normal", "low_hp", "dead", "none"]
 
 WOW_GROUP_MODES = ["solo", "party_5", "raid", "unknown"]
 
@@ -263,6 +278,26 @@ def sanitize_wow_structured_state(raw: Any) -> dict[str, Any]:
     if not te_name:
         te_kind = "none"
     te_hp = _safe_pct(te.get("hp_pct")) if te_name else -1
+    te_tot = redact_sensitive_text(str(te.get("target_of_target") or "")).strip()[:40] if te_name else ""
+    if te_tot.lower() in ("null", "none", "unknown", "n/a", "無"):
+        te_tot = ""
+
+    pet_raw = src.get("pet") if isinstance(src.get("pet"), dict) else {}
+    pet_status = str(pet_raw.get("status") or "none").strip().lower()
+    if pet_status not in WOW_PET_STATUSES:
+        pet_status = "none"
+    pet_hp = _safe_pct(pet_raw.get("hp_pct"))
+    pet_present = bool(pet_raw.get("present")) or pet_hp >= 0 or pet_status in ("normal", "low_hp", "dead")
+    if not pet_present:
+        pet_hp = -1
+        pet_status = "none"
+    elif pet_status == "none":
+        if pet_hp == 0:
+            pet_status = "dead"
+        elif 0 < pet_hp <= 35:
+            pet_status = "low_hp"
+        else:
+            pet_status = "normal"
 
     group_mode = str(src.get("group_mode") or "unknown").strip().lower()
     if group_mode not in WOW_GROUP_MODES:
@@ -302,10 +337,16 @@ def sanitize_wow_structured_state(raw: Any) -> dict[str, Any]:
             "resource_pct": ps_res,
             "status": ps_status,
         },
+        "pet": {
+            "present": pet_present,
+            "hp_pct": pet_hp,
+            "status": pet_status,
+        },
         "target_entity": {
             "name": te_name,
             "kind": te_kind,
             "hp_pct": te_hp,
+            "target_of_target": te_tot,
         },
         "group_mode": group_mode,
         "party_count": party_count,
@@ -844,6 +885,134 @@ def detect_wow_party_blocks(
     }
 
 
+_RESOURCE_NUM_RE = re.compile(r"\d[\d,\.]*\s*[kKmM]?")
+_RESOURCE_FRAC_RE = re.compile(r"(\d[\d,]*)\s*/\s*(\d[\d,]*)")
+
+
+def detect_wow_resource_bar(
+    raw_bgr: np.ndarray,
+    resource_box: list[int] | None,
+    ocr_text: str = "",
+) -> dict[str, Any]:
+    """Read horizontal WeakAuras/HUD resource bar fill %, type (by hue), and OCR numeric value (~0.5ms).
+
+    Pure local CV+OCR sensor — never added to the VLM HUD zoom strip (zero VLM vision token overhead).
+    """
+    if raw_bgr is None or not resource_box or len(resource_box) != 4:
+        return {"pct": -1, "type": "unknown", "label_zh": "資源", "value_text": "", "display": ""}
+
+    raw_h, raw_w = raw_bgr.shape[:2]
+    rx1 = max(0, min(raw_w - 2, int(round(resource_box[0] * raw_w / 1000.0))))
+    ry1 = max(0, min(raw_h - 2, int(round(resource_box[1] * raw_h / 1000.0))))
+    rx2 = max(rx1 + 2, min(raw_w, int(round(resource_box[2] * raw_w / 1000.0))))
+    ry2 = max(ry1 + 2, min(raw_h, int(round(resource_box[3] * raw_h / 1000.0))))
+    crop = raw_bgr[ry1:ry2, rx1:rx2]
+    ch, cw = crop.shape[:2]
+    if cw < 12 or ch < 4:
+        return {"pct": -1, "type": "unknown", "label_zh": "資源", "value_text": "", "display": ""}
+
+    # Trim 1-2px outer border to avoid dark WeakAuras frame edges
+    pad_y = 2 if ch >= 12 else (1 if ch >= 6 else 0)
+    pad_x = 2 if cw >= 24 else (1 if cw >= 12 else 0)
+    inner = crop[pad_y : ch - pad_y, pad_x : cw - pad_x] if (pad_x or pad_y) else crop
+    ih, iw = inner.shape[:2]
+    if iw < 8 or ih < 2:
+        return {"pct": -1, "type": "unknown", "label_zh": "資源", "value_text": "", "display": ""}
+
+    hsv = cv2.cvtColor(inner, cv2.COLOR_BGR2HSV)
+    h_ch, s_ch, v_ch = cv2.split(hsv)
+
+    # Colored bar pixels (white overlaid digits have s < 35 so they never falsely count as colored fill
+    # over the empty dark half, while the bar color above/below digits still lights up col_colored!)
+    colored = (s_ch >= 42) & (v_ch >= 52)
+    col_colored = np.mean(colored, axis=0)
+    filled_cols = col_colored >= 0.25
+
+    # Bridge narrow gaps (<= max(3, 5% of width)) caused by thick white numbers or tick marks over the bar
+    gap_tol = max(3, int(round(iw * 0.05)))
+    filled_xs = np.where(filled_cols)[0]
+    pct = 0
+    if filled_xs.size >= 2:
+        first_x = int(filled_xs[0])
+        # Only treat bar as left-anchored if colored pixels begin within the left 15% of the bar
+        if first_x <= max(4, int(round(iw * 0.15))):
+            last_x = first_x
+            for x in filled_xs[1:]:
+                xi = int(x)
+                if xi - last_x <= gap_tol + 1:
+                    last_x = xi
+                else:
+                    # Check if remaining pixels after gap are dense bar fill (e.g. wide "8911" center text)
+                    if xi - last_x <= max(6, int(round(iw * 0.16))):
+                        # Verify pixels between last_x..xi are bright white text rather than dark empty bar
+                        mid_v = v_ch[:, last_x + 1 : xi]
+                        if mid_v.size > 0 and float(np.percentile(mid_v, 90)) >= 165.0:
+                            last_x = xi
+                            continue
+                    break
+            eff_w = max(1, iw - (2 * first_x if first_x <= max(3, int(round(iw * 0.08))) else 0))
+            span = last_x - first_x + 1
+            pct = max(0, min(100, int(round(100.0 * span / float(eff_w)))))
+            if pct >= 97:
+                pct = 100
+
+    # Classify resource type from median Hue (OpenCV 0..179) of filled colored pixels
+    res_type = "unknown"
+    label_zh = "資源"
+    colored_count = int(np.sum(colored))
+    if colored_count >= max(8, int(iw * ih * 0.015)):
+        h_vals = h_ch[colored]
+        # Circular-safe red detection (H <= 11 or H >= 166)
+        red_ratio = float(np.mean((h_vals <= 11) | (h_vals >= 166)))
+        if red_ratio >= 0.50:
+            res_type, label_zh = "rage", "怒氣"
+        else:
+            med_h = float(np.median(h_vals))
+            if 95.0 <= med_h <= 135.0:
+                res_type, label_zh = "mana", "法力"
+            elif 19.0 <= med_h <= 38.0:
+                res_type, label_zh = "energy", "能量"
+            elif 12.0 <= med_h < 19.0:
+                res_type, label_zh = "focus", "集中值"
+            elif 78.0 <= med_h < 95.0:
+                res_type, label_zh = "runic_power", "符能"
+            elif 135.0 < med_h < 166.0:
+                res_type, label_zh = "astral", "能量"
+            else:
+                res_type, label_zh = "resource", "資源"
+
+    # Parse clean numeric readout from WinRT OCR (e.g. "8911", "8,911", "8911 / 12000")
+    value_text = ""
+    raw_ocr = str(ocr_text or "").strip()
+    if raw_ocr:
+        m_frac = _RESOURCE_FRAC_RE.search(raw_ocr)
+        if m_frac:
+            cur_s, max_s = m_frac.group(1), m_frac.group(2)
+            value_text = f"{cur_s}/{max_s}"
+            try:
+                cur_n = int(cur_s.replace(",", ""))
+                max_n = int(max_s.replace(",", ""))
+                if max_n > 0 and 0 <= cur_n <= max_n:
+                    pct = max(0, min(100, int(round(100.0 * cur_n / float(max_n)))))
+            except ValueError:
+                pass
+        else:
+            nums = [m.group(0).replace(" ", "") for m in _RESOURCE_NUM_RE.finditer(raw_ocr)]
+            if nums:
+                # Prefer the longest numeric token (e.g. "8911" over stray "1")
+                value_text = max(nums, key=lambda s: len(s.replace(",", "")))
+
+    val_part = f" ({value_text})" if value_text else ""
+    display = f"{label_zh} {pct}%{val_part}" if pct >= 0 else (f"{label_zh}{val_part}" if value_text else "")
+    return {
+        "pct": pct,
+        "type": res_type,
+        "label_zh": label_zh,
+        "value_text": value_text,
+        "display": display,
+    }
+
+
 def build_party_debug_image(
     raw_bgr: np.ndarray,
     party_box: list[int] | None,
@@ -912,6 +1081,7 @@ def build_wow_composite_image(
     """Build a single composite JPEG: top 4K-cropped zoomed HUD strip + bottom ROI-annotated overview."""
     raw_h, raw_w = raw_bgr.shape[:2]
     active_slots = [k for k in WOW_ROI_SLOTS if k in rois and rois[k]]
+    hud_strip_slots = [k for k in active_slots if WOW_ROI_SLOTS[k].get("in_hud_strip", True)]
 
     # 1. Build resized overview with crisp colored ROI boxes & labels
     scale = min(1.0, overview_max_width / max(1, raw_w), overview_max_height / max(1, raw_h))
@@ -936,17 +1106,18 @@ def build_wow_composite_image(
     final_img = overview
 
     # 2. Build 4K native-resolution zoomed HUD strip at the top so tiny text is ultra sharp
-    if use_hud_strip and active_slots:
-        cols = min(3, len(active_slots))
+    # (CV/OCR-only slots like [RESOURCE] are intentionally excluded to keep the 3x2 strip zero-overhead!)
+    if use_hud_strip and hud_strip_slots:
+        cols = min(3, len(hud_strip_slots))
         gap = 6
         header_h = 22
         cell_inner_h = 132
         cell_w = max(160, (ov_w - gap * (cols + 1)) // cols)
-        rows = (len(active_slots) + cols - 1) // cols
+        rows = (len(hud_strip_slots) + cols - 1) // cols
         strip_h = rows * (header_h + cell_inner_h) + gap * (rows + 1) + 4
         strip = np.full((strip_h, ov_w, 3), (16, 18, 28), dtype=np.uint8)
 
-        for idx, slot in enumerate(active_slots):
+        for idx, slot in enumerate(hud_strip_slots):
             r = idx // cols
             c = idx % cols
             cx = gap + c * (cell_w + gap)
@@ -1029,8 +1200,9 @@ def reconcile_wow_output(
     profile: dict[str, Any],
     *,
     party_info: dict[str, Any] | None = None,
+    resource_info: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], list[str], str, list[str]]:
-    """Apply character roster grounding, CV party count anchoring, anti-confusion guard, and evidence synthesis."""
+    """Apply character roster grounding, CV party/resource anchoring, Pet/ToT OT guard, and evidence synthesis."""
     state = sanitize_wow_structured_state(raw_parsed)
     roster = [
         c
@@ -1050,7 +1222,19 @@ def reconcile_wow_output(
             state["group_mode"] = "solo"
 
     ps = state["player_self"]
+    pet = state["pet"]
     te = state["target_entity"]
+
+    # Anchor player resource % / type / value from pure local CV+OCR [RESOURCE] sensor
+    res_label_zh = "資源"
+    res_value_txt = ""
+    if resource_info and int(resource_info.get("pct", -1)) >= 0:
+        ps["resource_pct"] = int(resource_info["pct"])
+        res_label_zh = str(resource_info.get("label_zh") or "資源")
+        res_value_txt = str(resource_info.get("value_text") or "")
+        ps["resource_type"] = str(resource_info.get("type") or "unknown")
+        if res_value_txt:
+            ps["resource_value"] = res_value_txt
 
     # Match player name against user's known character roster
     matched_char: dict[str, str] | None = None
@@ -1104,7 +1288,8 @@ def reconcile_wow_output(
     if ps["hp_pct"] >= 0:
         player_bits.append(f"血量{ps['hp_pct']}%")
     if ps["resource_pct"] >= 0:
-        player_bits.append(f"資源{ps['resource_pct']}%")
+        val_suf = f"({res_value_txt})" if res_value_txt else ""
+        player_bits.append(f"{res_label_zh}{ps['resource_pct']}%{val_suf}")
     status_zh = {
         "low_hp": "殘血警告",
         "casting": "施法中",
@@ -1118,6 +1303,28 @@ def reconcile_wow_output(
     if player_bits:
         evidence.append("操作角色(主人)：" + " ".join(player_bits))
 
+    # Pet status evidence (from expanded [PLAYER] frame containing adjacent Pet frame)
+    if pet.get("present") and (pet.get("hp_pct", -1) >= 0 or pet.get("status") in ("low_hp", "dead")):
+        pet_bits: list[str] = []
+        if pet.get("hp_pct", -1) >= 0:
+            pet_bits.append(f"血量{pet['hp_pct']}%")
+        if pet.get("status") == "dead":
+            pet_bits.append("已陣亡")
+        elif pet.get("status") == "low_hp":
+            pet_bits.append("殘血")
+        if pet_bits:
+            evidence.append("寵物：" + " ".join(pet_bits))
+
+    # Detect Target of Target (ToT) / OT aggro warning on hostile targets
+    tot_name = str(te.get("target_of_target") or "").strip()
+    is_ot_player = False
+    if tot_name and te["kind"] in ("boss", "elite", "rare", "mob"):
+        tot_low = tot_name.lower()
+        player_names = [n.lower() for n in ([ps["name"]] + [str(c.get("name") or "").strip() for c in roster]) if n]
+        if any(pn == tot_low or pn in tot_low or tot_low in pn for pn in player_names):
+            is_ot_player = True
+    te["targeting_player"] = is_ot_player
+
     if te["name"] and te["kind"] != "none":
         kind_zh = {
             "boss": "Boss",
@@ -1129,7 +1336,12 @@ def reconcile_wow_output(
         }.get(te["kind"], "")
         hp_str = f" 血量{te['hp_pct']}%" if te["hp_pct"] >= 0 else ""
         label_k = f"({kind_zh})" if kind_zh else ""
-        evidence.append(f"目標{label_k}：{te['name']}{hp_str}")
+        tot_str = ""
+        if is_ot_player:
+            tot_str = " ⚠️正攻擊主人(仇恨/OT)"
+        elif tot_name:
+            tot_str = f" → 目標:{tot_name}"
+        evidence.append(f"目標{label_k}：{te['name']}{hp_str}{tot_str}")
 
     if state["highlight_event"]:
         evidence.append(f"重點：{state['highlight_event']}")
@@ -1151,7 +1363,7 @@ def reconcile_wow_output(
     kw_list = kw_list[:5]
     state["keywords"] = kw_list
 
-    return state, evidence[:4], summary, kw_list
+    return state, evidence[:5], summary, kw_list
 
 
 class WowProfileStore:
