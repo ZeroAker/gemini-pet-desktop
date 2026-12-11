@@ -62,6 +62,14 @@ ENTITY_CATEGORY_ZH: dict[str, str] = {
     "ui": "介面狀態",
 }
 
+MAX_AUTO_IMAGES_PER_ENTITY = 8
+SKIN_DEDUPE_SIM_THRESHOLD = 0.76
+STABILITY_MATCH_SIM_THRESHOLD = 0.90
+STABILITY_MATCH_NCC_THRESHOLD = 0.85
+MIN_PORTRAIT_SHARPNESS = 1850.0
+MIN_PORTRAIT_BRIGHTNESS = 65.0
+MIN_PORTRAIT_SATURATION = 26.0
+
 
 def _slugify_game_id(raw: str) -> str:
     cleaned = re.sub(r"[^a-z0-9_-]+", "_", str(raw or "").strip().lower()).strip("_-")
@@ -320,6 +328,33 @@ def is_informative_crop(bgr: np.ndarray) -> bool:
     return 12.0 <= mean_val <= 246.0 and std_val >= 16.0
 
 
+def compute_crop_quality(bgr: np.ndarray) -> dict[str, float]:
+    """Compute resolution-normalized sharpness (Laplacian var), saturation, and brightness on a 96x96 patch."""
+    if bgr is None or bgr.size == 0:
+        return {"sharpness": 0.0, "sat": 0.0, "val": 0.0}
+    interp = cv2.INTER_AREA if (bgr.shape[1] > 96 or bgr.shape[0] > 96) else cv2.INTER_CUBIC
+    r96 = cv2.resize(bgr, (96, 96), interpolation=interp)
+    gray = cv2.cvtColor(r96, cv2.COLOR_BGR2GRAY)
+    hsv = cv2.cvtColor(r96, cv2.COLOR_BGR2HSV)
+    return {
+        "sharpness": float(cv2.Laplacian(gray, cv2.CV_64F).var()),
+        "sat": float(hsv[:, :, 1].mean()),
+        "val": float(hsv[:, :, 2].mean()),
+    }
+
+
+def is_clean_portrait_for_auto_learn(bgr: np.ndarray) -> bool:
+    """Filter out character-switch motion blur, grayscale CD states, and dimmed menu overlays."""
+    if not is_informative_crop(bgr):
+        return False
+    q = compute_crop_quality(bgr)
+    return (
+        q["sharpness"] >= MIN_PORTRAIT_SHARPNESS
+        and q["val"] >= MIN_PORTRAIT_BRIGHTNESS
+        and q["sat"] >= MIN_PORTRAIT_SATURATION
+    )
+
+
 def has_meaningful_boss_text(ocr_text: str) -> bool:
     """Require at least 2 CJK/alphanumeric characters in BOSS ROI OCR to avoid scanning empty sky/scenery."""
     cleaned = re.sub(r"[\s\-_|:：,，.。/\\()（）\[\]【】!！?？~～·•]+", "", str(ocr_text or ""))
@@ -387,14 +422,16 @@ def extract_visual_features(bgr: np.ndarray, *, trim_border: bool = True) -> dic
     interp = cv2.INTER_AREA if (patch.shape[1] > 96 or patch.shape[0] > 96) else cv2.INTER_CUBIC
     img96 = cv2.resize(patch, (96, 96), interpolation=interp)
 
-    # 1. Spatial CIELAB 6x6 grid (mean + std per 16x16 cell)
-    lab = cv2.cvtColor(img96, cv2.COLOR_BGR2LAB).astype(np.float32)
-    # Center luminance L around its patch mean so global brightness/HDR shifts do not penalize matches,
-    # and center chroma a,b around neutral 128 so cosine similarity reflects actual hue/color layout.
+    # Focus color descriptors on the inner 76% face/hair core so transparent 3D backgrounds at outer edges
+    # cause far less drift across scenes and lighting changes!
+    center72 = img96[12:84, 12:84]
+    center96 = cv2.resize(center72, (96, 96), interpolation=cv2.INTER_CUBIC)
+
+    # 1. Spatial CIELAB 6x6 grid (mean + std per 16x16 cell) on center-focused portrait core
+    lab = cv2.cvtColor(center96, cv2.COLOR_BGR2LAB).astype(np.float32)
     lab[:, :, 0] = (lab[:, :, 0] - float(lab[:, :, 0].mean())) * 0.65
     lab[:, :, 1] = lab[:, :, 1] - 128.0
     lab[:, :, 2] = lab[:, :, 2] - 128.0
-    # Reshape to (6, 16, 6, 16, 3) -> (6, 6, 256, 3)
     cells = lab.reshape(6, 16, 6, 16, 3).transpose(0, 2, 1, 3, 4).reshape(36, 256, 3)
     c_mean = cells.mean(axis=1)
     c_std = cells.std(axis=1)
@@ -405,7 +442,8 @@ def extract_visual_features(bgr: np.ndarray, *, trim_border: bool = True) -> dic
         lab_vec /= lab_norm
 
     # 2. 2D HSV histogram (H: 18 bins, S: 8 bins, lightly smoothed across adjacent bins for lighting tolerance)
-    hsv = cv2.cvtColor(img96, cv2.COLOR_BGR2HSV)
+    hsv = cv2.cvtColor(center96, cv2.COLOR_BGR2HSV)
+    mean_sat = float(hsv[:, :, 1].mean())
     mask = (hsv[:, :, 2] >= 25).astype(np.uint8) * 255
     if int(np.count_nonzero(mask)) < 64:
         mask = None
@@ -418,7 +456,6 @@ def extract_visual_features(bgr: np.ndarray, *, trim_border: bool = True) -> dic
     gx = cv2.Sobel(gray96, cv2.CV_32F, 1, 0, ksize=3)
     gy = cv2.Sobel(gray96, cv2.CV_32F, 0, 1, ksize=3)
     mag, ang = cv2.cartToPolar(gx, gy, angleInDegrees=True)
-    # Unsigned orientation bins 0..180 -> 8 bins
     bins = (np.floor((ang % 180.0) / 22.5).astype(np.int32)) % 8
     hog_cells = np.zeros((6, 6, 8), dtype=np.float32)
     for r in range(6):
@@ -445,17 +482,30 @@ def extract_visual_features(bgr: np.ndarray, *, trim_border: bool = True) -> dic
         "hsv": hsv_hist,
         "hog": hog_vec,
         "gray": gray64,
+        "sat": np.array([mean_sat], dtype=np.float32),
     }
 
 
 def compare_visual_features(f1: dict[str, np.ndarray], f2: dict[str, np.ndarray]) -> float:
-    """Compute fused visual similarity in [0.0, 1.0]."""
+    """Compute fused visual similarity in [0.0, 1.0] with grayscale/dimmed structural fallback."""
     s_lab = max(0.0, min(1.0, float(np.dot(f1["lab"], f2["lab"]))))
     raw_hsv = float(cv2.compareHist(f1["hsv"], f2["hsv"], cv2.HISTCMP_CORREL))
     s_hsv = max(0.0, min(1.0, raw_hsv)) if np.isfinite(raw_hsv) else 0.0
     s_hog = max(0.0, min(1.0, float(np.dot(f1["hog"], f2["hog"]))))
     s_ncc = max(0.0, min(1.0, float(np.dot(f1["gray"], f2["gray"]))))
-    score = 0.40 * s_lab + 0.25 * s_hsv + 0.20 * s_hog + 0.15 * s_ncc
+
+    base_score = 0.34 * s_lab + 0.21 * s_hsv + 0.27 * s_hog + 0.18 * s_ncc
+
+    # Grayscale / CD-dimmed structural fallback: when one side is desaturated (e.g. switch cooldown or dimmed menu)
+    # OR lighting heavily shifted color, strong silhouette + luminance match (HOG >= 0.89 & NCC >= 0.55) still recognizes
+    # the exact character locally without re-sending to cloud!
+    sat1 = float(f1["sat"][0]) if "sat" in f1 else 80.0
+    sat2 = float(f2["sat"][0]) if "sat" in f2 else 80.0
+    if s_hog >= 0.89 and s_ncc >= 0.55 and (min(sat1, sat2) < 42.0 or abs(sat1 - sat2) >= 35.0):
+        struct_score = 0.45 * s_hog + 0.35 * s_ncc + 0.15 * s_lab + 0.05 * s_hsv
+        score = max(base_score, struct_score)
+    else:
+        score = base_score
     return round(max(0.0, min(1.0, score)), 4)
 
 
@@ -478,6 +528,7 @@ class GameAtlasStore:
         self._pending_jobs: deque[dict[str, Any]] = deque(maxlen=12)
         self._inflight_jobs: dict[str, dict[str, Any]] = {}
         self._seen_unknowns: dict[str, deque[dict[str, np.ndarray]]] = {}
+        self._slot_stability: dict[tuple[str, str], dict[str, Any]] = {}
         self._last_auto_cal_at: dict[str, float] = {}
         self._last_auto_id_at: dict[str, float] = {}
         self._daily_cloud_counts: dict[str, tuple[str, int]] = {}
@@ -646,6 +697,7 @@ class GameAtlasStore:
         tags: list[str] | str | None = None,
         crop_bgr: np.ndarray | None = None,
         entity_id: str = "",
+        auto_learned: bool = False,
     ) -> dict[str, Any]:
         gid = _slugify_game_id(game_id)
         clean_name = redact_sensitive_text(str(name or "")).strip()[:60]
@@ -677,7 +729,7 @@ class GameAtlasStore:
                 base["category"] = category
             if aliases is not None:
                 base["aliases"] = aliases
-            if lore is not None:
+            if lore is not None and (not auto_learned or not base.get("lore")):
                 base["lore"] = lore
             if tags is not None:
                 base["tags"] = tags
@@ -689,22 +741,76 @@ class GameAtlasStore:
             if crop_bgr is not None and crop_bgr.size > 0:
                 imgs_dir = self._images_dir(gid)
                 imgs_dir.mkdir(parents=True, exist_ok=True)
-                ch, cw = crop_bgr.shape[:2]
-                scale = min(1.0, 256.0 / max(1, cw, ch))
-                save_img = (
-                    cv2.resize(crop_bgr, (max(16, int(round(cw * scale))), max(16, int(round(ch * scale)))), interpolation=cv2.INTER_AREA)
-                    if scale < 0.999
-                    else crop_bgr
-                )
-                ok_enc, buf = cv2.imencode(".jpg", save_img, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
-                if not ok_enc:
-                    raise RuntimeError("無法編碼參考圖 JPEG")
-                fname = f"{sanitized['id']}_{int(time.time() * 1000)}_{uuid.uuid4().hex[:4]}.jpg"
-                img_path = imgs_dir / fname
-                img_path.write_bytes(buf.tobytes())
                 imgs_list = list(sanitized.get("images") or [])
-                imgs_list.append(fname)
-                sanitized["images"] = imgs_list[-12:]
+                should_save_crop = True
+                replace_fname = ""
+
+                if auto_learned and imgs_list:
+                    new_q = compute_crop_quality(crop_bgr)
+                    new_feats = extract_visual_features(crop_bgr, trim_border=True)
+                    # Per-Skin Deduplication:
+                    # - Same skin (best_sim >= 0.76): keep 1 crispest image per skin (replace in-place only if >1.25x sharper)
+                    # - Distinct new skin (best_sim < 0.76): auto-append up to MAX_AUTO_IMAGES_PER_ENTITY (8 distinct skins!)
+                    best_sim = 0.0
+                    best_im = ""
+                    if new_feats is not None:
+                        for ex_im in imgs_list:
+                            ex_f = self._get_cached_ref_features(imgs_dir / Path(ex_im).name)
+                            if ex_f is None:
+                                continue
+                            sim = compare_visual_features(new_feats, ex_f)
+                            if sim > best_sim:
+                                best_sim = sim
+                                best_im = ex_im
+
+                    if best_im and best_sim >= SKIN_DEDUPE_SIM_THRESHOLD:
+                        p_ex = imgs_dir / Path(best_im).name
+                        ex_bgr = cv2.imdecode(np.fromfile(str(p_ex), dtype=np.uint8), cv2.IMREAD_COLOR) if p_ex.exists() else None
+                        ex_q = compute_crop_quality(ex_bgr) if ex_bgr is not None else {"sharpness": 0.0}
+                        if new_q["sharpness"] > ex_q["sharpness"] * 1.25:
+                            replace_fname = best_im
+                        else:
+                            should_save_crop = False
+                    elif len(imgs_list) >= MAX_AUTO_IMAGES_PER_ENTITY:
+                        worst_sharp = float("inf")
+                        worst_im = ""
+                        for ex_im in imgs_list:
+                            p_ex = imgs_dir / Path(ex_im).name
+                            if p_ex.exists():
+                                ex_bgr = cv2.imdecode(np.fromfile(str(p_ex), dtype=np.uint8), cv2.IMREAD_COLOR)
+                                ex_q = compute_crop_quality(ex_bgr) if ex_bgr is not None else {"sharpness": 0.0}
+                                if ex_q["sharpness"] < worst_sharp:
+                                    worst_sharp = ex_q["sharpness"]
+                                    worst_im = ex_im
+                        if worst_im and new_q["sharpness"] > worst_sharp * 1.25:
+                            replace_fname = worst_im
+                        else:
+                            should_save_crop = False
+
+                if should_save_crop:
+                    ch, cw = crop_bgr.shape[:2]
+                    scale = min(1.0, 256.0 / max(1, cw, ch))
+                    save_img = (
+                        cv2.resize(crop_bgr, (max(16, int(round(cw * scale))), max(16, int(round(ch * scale)))), interpolation=cv2.INTER_AREA)
+                        if scale < 0.999
+                        else crop_bgr
+                    )
+                    ok_enc, buf = cv2.imencode(".jpg", save_img, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
+                    if not ok_enc:
+                        raise RuntimeError("無法編碼參考圖 JPEG")
+                    fname = f"{sanitized['id']}_{int(time.time() * 1000)}_{uuid.uuid4().hex[:4]}.jpg"
+                    img_path = imgs_dir / fname
+                    img_path.write_bytes(buf.tobytes())
+                    if replace_fname:
+                        imgs_list = [im for im in imgs_list if im != replace_fname]
+                        try:
+                            old_p = imgs_dir / Path(replace_fname).name
+                            if old_p.exists():
+                                old_p.unlink()
+                        except OSError:
+                            pass
+                    imgs_list.append(fname)
+                    sanitized["images"] = imgs_list[-12:]
 
             if existing_idx >= 0:
                 entities[existing_idx] = sanitized
@@ -917,7 +1023,10 @@ class GameAtlasStore:
         gid = profile["id"]
         if not profile.get("auto_learn", True):
             return None
-        if not is_informative_crop(crop_bgr):
+        if slot in ("ACTIVE_CHAR", "SQUAD_1", "SQUAD_2", "SQUAD_3", "SQUAD_4"):
+            if not is_clean_portrait_for_auto_learn(crop_bgr):
+                return None
+        elif not is_informative_crop(crop_bgr):
             return None
         feats = extract_visual_features(crop_bgr, trim_border=True)
         if feats is None:
@@ -971,6 +1080,38 @@ class GameAtlasStore:
         )
         return {"job_id": job_id, "type": "auto_identify", "game_id": gid, "slot": slot}
 
+    def _check_slot_temporal_stability(
+        self,
+        game_id: str,
+        slot: str,
+        feats: dict[str, np.ndarray],
+        *,
+        required_hits: int = 2,
+    ) -> bool:
+        """Require an unknown crop in a slot to stay visually steady across consecutive Stage-0 scans
+        (prevents half-cropped character-select menus, scrolling lists, and transition animations from
+        being sent to the cloud!)."""
+        key = (game_id, slot)
+        now = time.time()
+        with self._lock:
+            prev = self._slot_stability.get(key)
+            if prev is not None and (now - float(prev.get("ts", 0.0))) <= 16.0:
+                sim = compare_visual_features(feats, prev["feats"])
+                ncc = float(np.dot(feats["gray"], prev["feats"]["gray"]))
+                if sim >= STABILITY_MATCH_SIM_THRESHOLD and ncc >= STABILITY_MATCH_NCC_THRESHOLD:
+                    hits = int(prev.get("hits", 1)) + 1
+                    self._slot_stability[key] = {"feats": feats, "ts": now, "hits": hits}
+                    if hits >= required_hits:
+                        self._slot_stability.pop(key, None)
+                        return True
+                    return False
+            self._slot_stability[key] = {"feats": feats, "ts": now, "hits": 1}
+            return required_hits <= 1
+
+    def _clear_slot_stability(self, game_id: str, slot: str) -> None:
+        with self._lock:
+            self._slot_stability.pop((game_id, slot), None)
+
     def background_discover_frame(
         self,
         raw_bgr: np.ndarray,
@@ -979,9 +1120,10 @@ class GameAtlasStore:
         window_title: str = "",
         exe_path: str = "",
         ocr_worker: Any = None,
+        require_stability: bool = True,
     ) -> int:
         """Ultra-fast (<2ms, 0 LLM) Stage-0 background scanner: auto-calibrates uncalibrated games
-        and queues ALL unknown party/boss portraits immediately without waiting for Stage-2 VLM triggers!"""
+        and queues ALL unknown party/boss portraits once visually stable (ignoring menus/half-crops)."""
         profile = self.match_profile(process_name, window_title, exe_path)
         if profile is None or not profile.get("enabled", True) or not profile.get("auto_learn", True):
             return 0
@@ -996,11 +1138,16 @@ class GameAtlasStore:
         threshold = float(profile.get("match_threshold", 0.68))
 
         # Ignore duplicate ACTIVE_CHAR if it overlaps one of SQUAD_1..4 (e.g. NTE/Genshin style HUD)
-        squad_boxes = [rois[s] for s in ("SQUAD_1", "SQUAD_2", "SQUAD_3", "SQUAD_4") if s in rois]
-        queued_count = 0
+        squad_slots = [s for s in ("SQUAD_1", "SQUAD_2", "SQUAD_3", "SQUAD_4") if s in rois]
+        squad_boxes = [rois[s] for s in squad_slots]
+
+        # Pre-check how many known squad members are visible on screen right now:
+        # If the atlas already knows >=2 characters yet 0 squad slots match right now, the player is very likely
+        # on a full-screen menu/character-select UI -> require 3 steady scans (~8-12s) instead of 2!
+        known_char_count = sum(1 for e in self.load_entities(gid) if e.get("category") == "character")
+        matched_squad_now = 0
+        slot_match_cache: dict[str, tuple[np.ndarray | None, dict[str, Any] | None]] = {}
         for slot in _ordered_atlas_slots(rois):
-            if queued_count >= 4:
-                break
             mode = str(roi_modes.get(slot, GAME_ROI_DEFAULT_MODES.get(slot, "atlas")))
             if "atlas" not in mode:
                 continue
@@ -1008,29 +1155,68 @@ class GameAtlasStore:
             if slot == "ACTIVE_CHAR" and any(_box_iou(box, sb) >= 0.65 for sb in squad_boxes):
                 continue
             crop = crop_normalized_box(raw_bgr, box)
-            if crop is None or not is_informative_crop(crop):
+            if crop is None:
+                slot_match_cache[slot] = (None, None)
+                continue
+            cats = ("character",) if slot in ("ACTIVE_CHAR", "SQUAD_1", "SQUAD_2", "SQUAD_3", "SQUAD_4") else None
+            m = self.match_crop(gid, crop, threshold=threshold, categories=cats)
+            slot_match_cache[slot] = (crop, m)
+            if slot in squad_slots and m.get("matched"):
+                matched_squad_now += 1
+
+        # Stricter stability requirement when 0 known squad portraits are visible (possible menu/char-select screen)
+        portrait_req_hits = 3 if (known_char_count >= 2 and len(squad_slots) >= 2 and matched_squad_now == 0) else 2
+
+        queued_count = 0
+        for slot in _ordered_atlas_slots(rois):
+            if queued_count >= 4:
+                break
+            if slot not in slot_match_cache:
+                continue
+            crop, m = slot_match_cache[slot]
+            if crop is None:
+                self._clear_slot_stability(gid, slot)
+                continue
+            if m and m.get("matched"):
+                self._clear_slot_stability(gid, slot)
+                continue
+
+            is_portrait_slot = slot in ("ACTIVE_CHAR", "SQUAD_1", "SQUAD_2", "SQUAD_3", "SQUAD_4")
+            if is_portrait_slot:
+                if not is_clean_portrait_for_auto_learn(crop):
+                    self._clear_slot_stability(gid, slot)
+                    continue
+            elif not is_informative_crop(crop):
+                self._clear_slot_stability(gid, slot)
                 continue
 
             ocr_hint = ""
             # BOSS slot gate: prevent burning cloud quota on moving sky/buildings when no Boss bar is on screen!
             if slot == "BOSS":
                 if not has_boss_hp_bar_visual(crop):
+                    self._clear_slot_stability(gid, slot)
                     continue
                 if ocr_worker is not None:
                     try:
-                        b_ocr, _ = ocr_worker.read_wow_rois(raw_bgr, {"BOSS": box})
+                        b_ocr, _ = ocr_worker.read_wow_rois(raw_bgr, {"BOSS": rois[slot]})
                         ocr_hint = redact_sensitive_text(str(b_ocr.get("BOSS") or "")).strip()[:120]
                     except Exception:
                         ocr_hint = ""
                     if not has_meaningful_boss_text(ocr_hint):
+                        self._clear_slot_stability(gid, slot)
                         continue
                     if self.resolve_entity_by_text(gid, ocr_hint) is not None:
+                        self._clear_slot_stability(gid, slot)
                         continue
 
-            cats = ("character",) if slot in ("ACTIVE_CHAR", "SQUAD_1", "SQUAD_2", "SQUAD_3", "SQUAD_4") else None
-            m = self.match_crop(gid, crop, threshold=threshold, categories=cats)
-            if m.get("matched"):
-                continue
+            if require_stability:
+                feats = extract_visual_features(crop, trim_border=True)
+                if feats is None:
+                    continue
+                req_hits = portrait_req_hits if is_portrait_slot else 2
+                if not self._check_slot_temporal_stability(gid, slot, feats, required_hits=req_hits):
+                    continue
+
             queued = self._maybe_enqueue_auto_identify(
                 profile,
                 raw_bgr,
@@ -1177,6 +1363,7 @@ class GameAtlasStore:
                     lore=lore,
                     tags=tags,
                     crop_bgr=crop_bgr,
+                    auto_learned=True,
                 )
                 self._record_auto_event(
                     {
