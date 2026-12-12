@@ -241,6 +241,29 @@ function loadSavedDesktopSecret() {
   return typeof data.desktopIpcSecret === 'string' ? data.desktopIpcSecret.trim() : '';
 }
 
+function loadSavedCaptureStealth() {
+  const data = readConfigFile();
+  if (typeof data.captureStealth === 'boolean') {
+    return data.captureStealth;
+  }
+  return true; // Default ON: desktop pet & chat bubble are invisible to DXCam/MSS screen capture (WDA_EXCLUDEFROMCAPTURE)
+}
+
+function saveCaptureStealthToDisk(enabled) {
+  const val = Boolean(enabled);
+  writeConfigFile({ captureStealth: val });
+  return val;
+}
+
+function applyCaptureStealth(win, enabled = loadSavedCaptureStealth()) {
+  if (!win || win.isDestroyed() || typeof win.setContentProtection !== 'function') return;
+  try {
+    win.setContentProtection(Boolean(enabled));
+  } catch {
+    // Ignore on platforms that do not support WDA_EXCLUDEFROMCAPTURE
+  }
+}
+
 function saveDesktopSecretToDisk(rawSecret) {
   const trimmed = String(rawSecret || '').trim();
   if (!trimmed) {
@@ -517,6 +540,17 @@ function buildPetMenu() {
       },
     },
     {
+      label: '👻 截圖／視覺隱身（免遮擋遊戲畫面）',
+      type: 'checkbox',
+      checked: loadSavedCaptureStealth(),
+      click: (menuItem) => {
+        const nextVal = saveCaptureStealthToDisk(Boolean(menuItem.checked));
+        applyCaptureStealth(mainWindow, nextVal);
+        applyCaptureStealth(settingsWindow, nextVal);
+        updateTrayMenu();
+      },
+    },
+    {
       label: '🔗 更換 Cloudflare 網址 / Desktop Secret...',
       click: () => {
         showPetWindow();
@@ -629,6 +663,7 @@ function openSettingsWindow() {
     settingsWindow = null;
   });
 
+  applyCaptureStealth(settingsWindow, loadSavedCaptureStealth());
   settingsWindow.loadURL(buildSettingsHtml(loadSavedSettings(), DEFAULT_SETTINGS));
   return settingsWindow;
 }
@@ -687,8 +722,10 @@ function createPetWindow() {
   });
 
   ensurePetOnTop(mainWindow, initialLayerTop);
+  applyCaptureStealth(mainWindow, loadSavedCaptureStealth());
   mainWindow.on('show', () => {
     ensurePetOnTop(mainWindow, true);
+    applyCaptureStealth(mainWindow, loadSavedCaptureStealth());
     updateTrayMenu();
   });
   mainWindow.on('blur', () => {

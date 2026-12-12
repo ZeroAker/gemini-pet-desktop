@@ -198,6 +198,20 @@ def enumerate_visible_windows() -> list[WindowInfo]:
     return results
 
 
+def _is_desktop_pet_window(title: str, process_name: str, exe_path: str) -> bool:
+    """Detect the desktop pet's own Electron window so clicking the pet/chat bubble is never treated as a game frame."""
+    proc_low = (process_name or "").strip().lower()
+    title_low = (title or "").strip().lower()
+    path_low = (exe_path or "").strip().lower().replace("/", "\\")
+    if proc_low in ("gemini pet.exe", "gemini-pet.exe", "gemini-pet-desktop.exe"):
+        return True
+    if "gemini-pet-desktop" in path_low and proc_low in ("electron.exe", "gemini pet.exe"):
+        return True
+    if proc_low == "electron.exe" and ("gemini 桌寵" in title_low or "gemini pet" in title_low or "桌寵" in title_low):
+        return True
+    return False
+
+
 def _matches_any(text: str, keywords: list[str]) -> str | None:
     low = text.lower()
     for kw in keywords:
@@ -225,6 +239,16 @@ def evaluate_privacy(
 
     # 1. Check foreground window first (always enforced)
     if fg_win:
+        if _is_desktop_pet_window(fg_win.title, fg_win.process_name, fg_win.exe_path):
+            return PrivacyDecision(
+                blocked=True,
+                reason="self_pet_window",
+                foreground_title=fg_title,
+                foreground_process=fg_proc,
+                foreground_exe_path=fg_exe_path,
+                foreground_app_identity=fg_identity,
+                foreground_rect=fg_rect,
+            )
         if fg_win.process_name in block_procs:
             return PrivacyDecision(
                 blocked=True,
