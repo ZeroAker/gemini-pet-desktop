@@ -387,6 +387,82 @@ def has_meaningful_boss_text(ocr_text: str) -> bool:
     return len(parse_boss_names_from_ocr(ocr_text)) >= 1
 
 
+_PINK_RING_GRID_SIZE = 64
+
+
+def _build_pink_ring_arc_masks() -> tuple[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray], ...]:
+    """Precompute lower-arc annular masks across slight portrait-center offsets for 64x64 crops."""
+    size = _PINK_RING_GRID_SIZE
+    yy, xx = np.mgrid[0:size, 0:size]
+    xn = xx / float(size - 1)
+    yn = yy / float(size - 1)
+    masks: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
+    for cx in (0.44, 0.47, 0.50):
+        for cy in (0.51, 0.54):
+            dx = xn - cx
+            dy = yn - cy
+            dist = np.sqrt(dx * dx + dy * dy)
+            ang = np.arctan2(dy, dx)  # pi/2 is straight down (6 o'clock)
+            band = (
+                (dist >= 0.25)
+                & (dist <= 0.39)
+                & (yn >= cy + 0.05)
+                & (xn <= cx + 0.34)
+                & (ang >= 0.20)
+                & (ang <= np.pi - 0.15)
+            )
+            sec_l = band & (ang >= 2.05)
+            sec_c = band & (ang >= 1.05) & (ang < 2.05)
+            sec_r = band & (ang < 1.05)
+            inner = (dist <= 0.20) & (yn <= cy + 0.12)
+            masks.append((band, sec_l, sec_c, sec_r, inner))
+    return tuple(masks)
+
+
+_PINK_RING_ARC_MASKS = _build_pink_ring_arc_masks()
+
+
+def score_active_squad_pink_ring(crop_bgr: np.ndarray) -> float:
+    """Score the deep pink/magenta bottom circular gradient ring wrapping active NTE squad portraits."""
+    if crop_bgr is None or crop_bgr.size == 0 or crop_bgr.shape[0] < 8 or crop_bgr.shape[1] < 8:
+        return 0.0
+    resized = cv2.resize(crop_bgr, (_PINK_RING_GRID_SIZE, _PINK_RING_GRID_SIZE), interpolation=cv2.INTER_AREA)
+    hsv = cv2.cvtColor(resized, cv2.COLOR_BGR2HSV)
+    b, g, r = cv2.split(resized.astype(np.int16))
+    H, S, V = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
+
+    pink = (
+        (H >= 144)
+        & (H <= 179)
+        & (S >= 90)
+        & (V >= 80)
+        & ((r - g) >= 40)
+        & (b >= (g + 8))
+    )
+    if not np.any(pink):
+        return 0.0
+
+    best_score = 0.0
+    for band, sec_l, sec_c, sec_r, inner in _PINK_RING_ARC_MASKS:
+        if not np.any(band):
+            continue
+        d_l = float(np.mean(pink[sec_l])) if np.any(sec_l) else 0.0
+        d_c = float(np.mean(pink[sec_c])) if np.any(sec_c) else 0.0
+        d_r = float(np.mean(pink[sec_r])) if np.any(sec_r) else 0.0
+
+        # Active crescent always spans the bottom-center rim under chin/collar; pink hair mainly hits side flanks
+        center_gate = min(1.0, d_c / 0.22)
+        sectors_hit = int(d_l >= 0.14) + int(d_c >= 0.16) + int(d_r >= 0.14)
+        continuity = 0.35 + 0.20 * sectors_hit + (0.05 if sectors_hit == 3 else 0.0)
+        arc_weighted = 0.25 * d_l + 0.50 * d_c + 0.25 * d_r
+
+        inner_pink = float(np.mean(pink[inner])) if np.any(inner) else 0.0
+        eff = max(0.0, arc_weighted * center_gate * continuity - 0.30 * max(0.0, inner_pink - 0.25))
+        if eff > best_score:
+            best_score = eff
+    return round(best_score, 4)
+
+
 def has_boss_hp_bar_visual(bgr: np.ndarray) -> bool:
     """Horizontal-bar heuristic tuned for single & multi-boss (1..4) HUD bars, including low-HP (~10%) states."""
     if bgr is None or bgr.size == 0:
@@ -1690,7 +1766,7 @@ class GameAtlasStore:
         seen_other_ids: set[str] = set()
         enqueued_count = 0
         squad_boxes = [rois[s] for s in ("SQUAD_1", "SQUAD_2", "SQUAD_3", "SQUAD_4") if s in rois]
-        squad_highlight_scores: list[tuple[float, dict[str, Any]]] = []
+        squad_ring_scores: list[tuple[float, str, dict[str, Any] | None]] = []
 
         for slot in _ordered_atlas_slots(rois):
             box = rois[slot]
@@ -1817,25 +1893,19 @@ class GameAtlasStore:
             }
             roi_matches.append(item)
 
-            if matched_ent is not None:
-                if slot == "ACTIVE_CHAR":
-                    active_char = item
-                elif slot.startswith("SQUAD_"):
+            if slot.startswith("SQUAD_"):
+                ring_score = score_active_squad_pink_ring(crop) if crop is not None else 0.0
+                if matched_ent is not None:
                     if matched_ent["id"] not in seen_squad_ids:
                         seen_squad_ids.add(matched_ent["id"])
                         squad_members.append(item)
-                        # Measure subtle outer-border highlight brightness around squad portrait to infer active slot
-                        exp_box = [
-                            max(0, box[0] - 12),
-                            max(0, box[1] - 8),
-                            min(1000, box[2] + 12),
-                            min(1000, box[3] + 8),
-                        ]
-                        exp_crop = crop_normalized_box(raw_bgr, exp_box)
-                        if exp_crop is not None and exp_crop.size > 0:
-                            hsv_e = cv2.cvtColor(exp_crop, cv2.COLOR_BGR2HSV)
-                            bright_ratio = float(np.mean(hsv_e[:, :, 2] >= 215))
-                            squad_highlight_scores.append((bright_ratio, item))
+                        squad_ring_scores.append((ring_score, slot, item))
+                else:
+                    # Include unmatched SQUAD_* slots so an unmatched active slot blocks teammate misattribution
+                    squad_ring_scores.append((ring_score, slot, None))
+            elif matched_ent is not None:
+                if slot == "ACTIVE_CHAR":
+                    active_char = item
                 else:
                     if matched_ent["id"] not in seen_other_ids:
                         seen_other_ids.add(matched_ent["id"])
@@ -1860,12 +1930,16 @@ class GameAtlasStore:
                             roi_matches.append(extra_item)
                             other_entities.append(extra_item)
 
-        # If no separate ACTIVE_CHAR box exists, infer active character when one SQUAD slot clearly glows brighter
-        if active_char is None and len(squad_highlight_scores) >= 2:
-            squad_highlight_scores.sort(key=lambda pair: pair[0], reverse=True)
-            top_b, top_item = squad_highlight_scores[0]
-            sec_b = squad_highlight_scores[1][0]
-            if top_b >= 0.14 and (top_b - sec_b) >= 0.06:
+        # If no separate ACTIVE_CHAR box exists, infer active character from the deep pink/magenta bottom gradient ring on SQUAD_* portraits
+        if active_char is None and squad_ring_scores:
+            squad_ring_scores.sort(key=lambda entry: entry[0], reverse=True)
+            top_ring, _top_slot, top_item = squad_ring_scores[0]
+            sec_ring = squad_ring_scores[1][0] if len(squad_ring_scores) > 1 else 0.0
+            if (
+                top_item is not None
+                and top_ring >= 0.17
+                and (len(squad_ring_scores) == 1 or (top_ring - sec_ring) >= 0.08)
+            ):
                 active_char = top_item
 
         prompt_block = format_atlas_prompt_block(
