@@ -22,6 +22,43 @@ logger = logging.getLogger("vision.game_samples")
 
 VALID_MOOD_HINTS = ("idle", "happy", "caring", "thinking", "excited", "surprised", "teasing")
 VALID_SCENE_TYPES = ("combat", "exploration", "dialogue", "driving", "boss", "city", "menu", "ui", "cutscene", "other")
+VALID_THINKING_LEVELS = ("LOW", "MEDIUM", "HIGH")
+
+
+def _ensure_wow_sample_keywords(gt: dict[str, Any], game_id: str) -> dict[str, Any]:
+    """Guarantee every WoW training sample carries clean non-empty keywords so LoRA never learns empty keywords."""
+    if not isinstance(gt, dict):
+        return gt
+    existing = [
+        str(k).strip().lower()[:32]
+        for k in (gt.get("keywords") or [])
+        if isinstance(k, str) and str(k).strip()
+    ]
+    out: list[str] = []
+    for k in existing:
+        if k not in out:
+            out.append(k)
+    if len(out) < 2:
+        candidates: list[str] = ["wow"]
+        if game_id and game_id != "wow":
+            candidates.append(game_id.lower()[:32])
+        zone = str(gt.get("zone_name") or "").strip().lower()[:32]
+        if zone:
+            candidates.append(zone)
+        tgt = gt.get("target_entity") if isinstance(gt.get("target_entity"), dict) else {}
+        t_name = str(tgt.get("name") or "").strip().lower()[:32]
+        if t_name and str(tgt.get("kind") or "") not in ("", "none"):
+            candidates.append(t_name)
+        scene = str(gt.get("scene_mode") or "").strip().lower()[:32]
+        if scene and scene != "other":
+            candidates.append(scene)
+        for c in candidates:
+            if c and c not in out:
+                out.append(c)
+            if len(out) >= 5:
+                break
+    gt["keywords"] = out[:5]
+    return gt
 
 
 def get_default_flywheel_config() -> dict[str, Any]:
@@ -32,6 +69,7 @@ def get_default_flywheel_config() -> dict[str, Any]:
         "diversity_sim_threshold": 0.88,
         "auto_approve_threshold": 0.90,
         "daily_teacher_cap": 40,
+        "teacher_thinking_level": "MEDIUM",
         "use_dynamic_few_shot": True,
         "max_few_shot": 1,
     }
@@ -57,6 +95,9 @@ def sanitize_flywheel_config(raw: Any) -> dict[str, Any]:
         cap = base["daily_teacher_cap"]
     cap = 0 if cap <= 0 else min(500, cap)
 
+    raw_think = str(raw.get("teacher_thinking_level") or base["teacher_thinking_level"]).strip().upper()
+    thinking_level = raw_think if raw_think in VALID_THINKING_LEVELS else "MEDIUM"
+
     return {
         "auto_harvest_enabled": bool(raw.get("auto_harvest_enabled", base["auto_harvest_enabled"])),
         "auto_teacher_label": bool(raw.get("auto_teacher_label", base["auto_teacher_label"])),
@@ -64,6 +105,7 @@ def sanitize_flywheel_config(raw: Any) -> dict[str, Any]:
         "diversity_sim_threshold": round(_flt("diversity_sim_threshold", base["diversity_sim_threshold"], 0.70, 0.98), 2),
         "auto_approve_threshold": round(_flt("auto_approve_threshold", base["auto_approve_threshold"], 0.65, 0.99), 2),
         "daily_teacher_cap": cap,
+        "teacher_thinking_level": thinking_level,
         "use_dynamic_few_shot": bool(raw.get("use_dynamic_few_shot", base["use_dynamic_few_shot"])),
         "max_few_shot": int(round(_flt("max_few_shot", base["max_few_shot"], 0.0, 2.0))),
     }
@@ -173,8 +215,9 @@ class GameSampleStore:
         self._emb_cache: dict[str, tuple[float, np.ndarray]] = {}
 
         # Flywheel background queue & throttles
-        self._pending_jobs: deque[dict[str, Any]] = deque(maxlen=10)
+        self._pending_jobs: deque[dict[str, Any]] = deque(maxlen=16)
         self._inflight_jobs: dict[str, dict[str, Any]] = {}
+        self._compare_sessions: dict[str, dict[str, Any]] = {}
         self._recent_scene_embs: dict[str, deque[np.ndarray]] = {}
         self._last_harvest_at: dict[str, float] = {}
         self._daily_teacher_count: tuple[str, int] = ("", 0)
@@ -490,10 +533,13 @@ class GameSampleStore:
         note: str = "",
         ground_truth_hints: str = "",
         sample_id: str = "",
+        thinking_level: str = "",
+        model_used: str = "",
+        teacher_ms: int = 0,
     ) -> dict[str, Any]:
         gid = _slug_game(game_id)
         is_wow = gid.startswith("wow")
-        gt = sanitize_wow_structured_state(ground_truth) if is_wow else sanitize_generic_label(ground_truth)
+        gt = _ensure_wow_sample_keywords(sanitize_wow_structured_state(ground_truth), gid) if is_wow else sanitize_generic_label(ground_truth)
         st = str(scene_type or "other").strip().lower()
         if st not in VALID_SCENE_TYPES:
             st = "other"
@@ -514,7 +560,7 @@ class GameSampleStore:
             img_path = self.images_dir / img_name
             img_path.write_bytes(enc_bytes)
 
-            entry = {
+            entry: dict[str, Any] = {
                 "id": sid,
                 "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "game_id": gid,
@@ -527,6 +573,12 @@ class GameSampleStore:
                 "image_file": img_name,
                 "ground_truth": gt,
             }
+            if thinking_level:
+                entry["thinking_level"] = str(thinking_level).upper()
+            if model_used:
+                entry["model_used"] = str(model_used)[:64]
+            if teacher_ms > 0:
+                entry["teacher_ms"] = int(teacher_ms)
             replaced = False
             for idx, ex in enumerate(self._samples_cache):
                 if ex.get("id") == sid:
@@ -684,6 +736,9 @@ class GameSampleStore:
         img_b64 = base64.b64encode(enc_bytes).decode("ascii")
         job_id = f"job_lbl_{uuid.uuid4().hex[:8]}"
         is_wow = gid.startswith("wow")
+        thinking_level = str(cfg.get("teacher_thinking_level") or "MEDIUM").upper()
+        if thinking_level not in VALID_THINKING_LEVELS:
+            thinking_level = "MEDIUM"
 
         with self._lock:
             self._last_harvest_at[gid] = now
@@ -700,6 +755,7 @@ class GameSampleStore:
                     "image_base64": img_b64,
                     "ground_truth_hints": str(ground_truth_hints or "")[:1500],
                     "student_draft": str(student_draft or "")[:650],
+                    "thinking_level": thinking_level,
                     "_bgr": raw_bgr.copy(),
                 }
             )
@@ -707,10 +763,85 @@ class GameSampleStore:
             {
                 "game_id": gid,
                 "status": "queued",
-                "detail": f"📸 已採集多樣化畫面（{game_name}），排入雲端 Teacher 標註...",
+                "detail": f"📸 已採集多樣化畫面（{game_name}），排入雲端 Teacher [{thinking_level}] 標註...",
             }
         )
-        return {"job_id": job_id, "game_id": gid}
+        return {"job_id": job_id, "game_id": gid, "thinking_level": thinking_level}
+
+    def queue_thinking_comparison(self, sample_id: str) -> dict[str, Any]:
+        """Queue LOW, MEDIUM, and HIGH Teacher evaluations on the exact same saved sample for side-by-side comparison."""
+        sid = re.sub(r"[^a-zA-Z0-9_-]", "", str(sample_id or ""))
+        if not sid:
+            return {"ok": False, "error": "缺少 sample_id"}
+        target = None
+        for s in self._load_samples(force=True):
+            if s.get("id") == sid:
+                target = s
+                break
+        if not target:
+            return {"ok": False, "error": "找不到該標準範例"}
+        img_bytes = self.get_image_bytes(sid, is_draft=False)
+        if not img_bytes:
+            return {"ok": False, "error": "找不到該範例對應截圖"}
+
+        gid = str(target.get("game_id") or "general")
+        gname = str(target.get("game_name") or gid)
+        is_wow = gid.startswith("wow")
+        img_b64 = base64.b64encode(img_bytes).decode("ascii")
+        hints = str(target.get("ground_truth_hints") or "")[:1500]
+        cmp_id = f"cmp_{uuid.uuid4().hex[:8]}"
+
+        session = {
+            "compare_id": cmp_id,
+            "sample_id": sid,
+            "game_id": gid,
+            "game_name": gname,
+            "created_at": time.strftime("%H:%M:%S"),
+            "results": {
+                "LOW": {"status": "queued"},
+                "MEDIUM": {"status": "queued"},
+                "HIGH": {"status": "queued"},
+            },
+        }
+        with self._lock:
+            # Keep last 8 comparison sessions in RAM
+            if len(self._compare_sessions) >= 8:
+                oldest_key = next(iter(self._compare_sessions))
+                self._compare_sessions.pop(oldest_key, None)
+            self._compare_sessions[cmp_id] = session
+            for lvl in VALID_THINKING_LEVELS:
+                self._pending_jobs.append(
+                    {
+                        "job_id": f"job_lbl_cmp_{lvl.lower()}_{uuid.uuid4().hex[:6]}",
+                        "type": "teacher_label",
+                        "game_id": gid,
+                        "game_name": gname,
+                        "is_wow": is_wow,
+                        "image_base64": img_b64,
+                        "ground_truth_hints": hints,
+                        "student_draft": "",
+                        "thinking_level": lvl,
+                        "_compare_id": cmp_id,
+                        "_compare_level": lvl,
+                    }
+                )
+        self._record_event(
+            {
+                "game_id": gid,
+                "status": "queued",
+                "detail": f"🔬 已排入 Thinking Level 對比測試 [{gname} / {sid}] (LOW / MEDIUM / HIGH)",
+            }
+        )
+        return {"ok": True, "compare_id": cmp_id, "session": session}
+
+    def get_compare_session(self, compare_id: str = "") -> dict[str, Any]:
+        with self._lock:
+            if compare_id and compare_id in self._compare_sessions:
+                return {"ok": True, "session": self._compare_sessions[compare_id]}
+            if self._compare_sessions:
+                last_key = list(self._compare_sessions.keys())[-1]
+                return {"ok": True, "session": self._compare_sessions[last_key]}
+            return {"ok": True, "session": None}
 
     def pop_next_job(self) -> dict[str, Any] | None:
         with self._lock:
@@ -733,6 +864,49 @@ class GameSampleStore:
 
         gid = str(job.get("game_id") or "general")
         gname = str(job.get("game_name") or gid)
+        thinking_level = str(
+            (result.get("thinking_level") if isinstance(result, dict) else "")
+            or job.get("thinking_level")
+            or "MEDIUM"
+        ).upper()
+        model_used = str((result.get("model_used") if isinstance(result, dict) else "") or "")[:64]
+        try:
+            teacher_ms = int(round(float((result.get("elapsed_ms") if isinstance(result, dict) else 0) or 0)))
+        except (TypeError, ValueError):
+            teacher_ms = 0
+
+        # Handle Thinking Level comparison jobs without mutating the saved dataset!
+        cmp_id = str(job.get("_compare_id") or "")
+        cmp_lvl = str(job.get("_compare_level") or thinking_level).upper()
+        if cmp_id:
+            with self._lock:
+                sess = self._compare_sessions.get(cmp_id)
+                if sess is not None:
+                    if not isinstance(result, dict) or not result.get("ok"):
+                        sess["results"][cmp_lvl] = {
+                            "status": "error",
+                            "error": str((result or {}).get("error") or "標註失敗")[:160],
+                            "elapsed_ms": teacher_ms,
+                            "model_used": model_used,
+                        }
+                    else:
+                        raw_lbl = result.get("label") if isinstance(result.get("label"), dict) else {}
+                        clean_lbl = (
+                            _ensure_wow_sample_keywords(sanitize_wow_structured_state(raw_lbl), gid)
+                            if gid.startswith("wow")
+                            else sanitize_generic_label(raw_lbl)
+                        )
+                        sess["results"][cmp_lvl] = {
+                            "status": "done",
+                            "confidence": round(float(result.get("confidence") or 0.0), 3),
+                            "scene_type": str(result.get("scene_type") or "other"),
+                            "correction_note": redact_sensitive_text(str(result.get("correction_note") or "")).strip()[:180],
+                            "elapsed_ms": teacher_ms,
+                            "model_used": model_used,
+                            "label": clean_lbl,
+                        }
+            return {"ok": True, "action": "compare_recorded", "compare_id": cmp_id, "thinking_level": cmp_lvl}
+
         if not isinstance(result, dict) or not result.get("ok"):
             err_msg = str((result or {}).get("error") or "Teacher 標註失敗")[:160]
             self._record_event({"game_id": gid, "status": "error", "detail": err_msg})
@@ -754,7 +928,7 @@ class GameSampleStore:
                 {
                     "game_id": gid,
                     "status": "ignored",
-                    "detail": f"略過低品質／過渡畫面（信心 {int(round(conf * 100))}%）",
+                    "detail": f"略過低品質／過渡畫面（[{thinking_level}] 信心 {int(round(conf * 100))}%）",
                 }
             )
             return {"ok": True, "action": "ignored", "confidence": conf}
@@ -772,12 +946,16 @@ class GameSampleStore:
                 pinned=False,
                 note=note,
                 ground_truth_hints=str(job.get("ground_truth_hints") or ""),
+                thinking_level=thinking_level,
+                model_used=model_used,
+                teacher_ms=teacher_ms,
             )
+            ms_tag = f" {teacher_ms}ms" if teacher_ms > 0 else ""
             self._record_event(
                 {
                     "game_id": gid,
                     "status": "auto_approved",
-                    "detail": f"✅ Teacher 自動入庫 [{gname}/{scene_type}]（{int(round(conf * 100))}%）{(' · ' + note[:50]) if note else ''}",
+                    "detail": f"✅ Teacher [{thinking_level}{ms_tag}] 自動入庫 [{gname}/{scene_type}]（{int(round(conf * 100))}%）{(' · ' + note[:48]) if note else ''}",
                 }
             )
             return {"ok": True, "action": "auto_approved", "sample": saved}
@@ -789,7 +967,11 @@ class GameSampleStore:
             self.draft_images_dir.mkdir(parents=True, exist_ok=True)
             (self.draft_images_dir / f"{did}.jpg").write_bytes(enc_bytes)
             is_wow = gid.startswith("wow")
-            sanitized_lbl = sanitize_wow_structured_state(label) if is_wow else sanitize_generic_label(label)
+            sanitized_lbl = (
+                _ensure_wow_sample_keywords(sanitize_wow_structured_state(label), gid)
+                if is_wow
+                else sanitize_generic_label(label)
+            )
             draft = {
                 "id": did,
                 "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -797,6 +979,9 @@ class GameSampleStore:
                 "game_name": gname,
                 "scene_type": scene_type,
                 "confidence": round(conf, 3),
+                "thinking_level": thinking_level,
+                "model_used": model_used,
+                "teacher_ms": teacher_ms,
                 "correction_note": note,
                 "ground_truth_hints": str(job.get("ground_truth_hints") or "")[:500],
                 "student_draft": str(job.get("student_draft") or "")[:400],

@@ -114,7 +114,7 @@ def infer_app_identity(title: str, process_name: str, exe_path: str) -> str:
 
 # Regex patterns for secondary text redaction before returning summaries
 _SENSITIVE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"\b(?:sk|pk|rk|ghp|gho|glpat|AIza)[A-Za-z0-9_\-]{12,}\b"), "[REDACTED_KEY]"),
+    (re.compile(r"\b(?:(?:sk|pk|rk)[-_]|ghp_|gho_|glpat-|AIza)[A-Za-z0-9_\-]{12,}\b"), "[REDACTED_KEY]"),
     (re.compile(r"\b(?:\d[ -]*?){13,19}\b"), "[REDACTED_CARD]"),
     (re.compile(r"(?i)(password|passwd|pwd|otp|驗證碼|密碼)\s*[:=：]\s*\S+"), r"\1: [REDACTED]"),
     (re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), "[REDACTED_EMAIL]"),

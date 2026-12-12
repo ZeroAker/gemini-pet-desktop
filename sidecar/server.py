@@ -1143,6 +1143,11 @@ def make_handler(ctx: VisionServiceContext, server_ref: list[ThreadingHTTPServer
                 gid = str((qs.get("game_id") or [""])[0]).strip()
                 self._send_json(200, ctx.game_samples.get_summary(gid))
                 return
+            if path_only == "/v1/vision/samples/compare-status":
+                qs = parse_qs(query_str)
+                cid = str((qs.get("compare_id") or [""])[0]).strip()
+                self._send_json(200, ctx.game_samples.get_compare_session(cid))
+                return
             if path_only.startswith("/v1/vision/samples/image/"):
                 sid = path_only[len("/v1/vision/samples/image/") :].strip()
                 raw = ctx.game_samples.get_image_bytes(sid, is_draft=False)
@@ -1273,6 +1278,9 @@ def make_handler(ctx: VisionServiceContext, server_ref: list[ThreadingHTTPServer
                 elif path_only == "/v1/vision/samples/config":
                     saved_cfg = ctx.game_samples.save_config(body)
                     self._send_json(200, {"ok": True, "config": saved_cfg})
+                elif path_only == "/v1/vision/samples/compare-thinking":
+                    sid = str(body.get("sample_id") or "").strip()
+                    self._send_json(200, ctx.game_samples.queue_thinking_comparison(sid))
                 elif path_only == "/v1/vision/samples/save":
                     frame_id = str(body.get("frame_id") or "").strip()
                     cached = ctx.get_cached_frame(frame_id)

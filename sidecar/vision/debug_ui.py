@@ -453,7 +453,7 @@ DEBUG_HTML = """<!DOCTYPE html>
         <div class="wow-chips" id="samplesByGameChips" style="margin-top:6px;"></div>
       </div>
 
-      <div class="field-row" style="margin-top:10px;grid-template-columns:1fr 0.7fr 0.7fr 0.7fr 0.7fr 0.9fr;">
+      <div class="field-row" style="margin-top:10px;grid-template-columns:1.1fr 0.65fr 0.65fr 0.65fr 0.7fr 0.85fr 0.75fr;">
         <div class="field">
           <label>自動飛輪開關</label>
           <div style="margin-top:4px;display:flex;flex-direction:column;gap:3px;font-size:12px;">
@@ -462,13 +462,32 @@ DEBUG_HTML = """<!DOCTYPE html>
           </div>
         </div>
         <div class="field"><label>採樣間隔(秒)</label><input type="number" id="fwIntervalSec" min="15" max="600" step="5" value="45" /></div>
-        <div class="field"><label>多樣性去重門檻</label><input type="number" id="fwDivTh" min="0.70" max="0.98" step="0.02" value="0.88" /></div>
+        <div class="field"><label>多樣性去重</label><input type="number" id="fwDivTh" min="0.70" max="0.98" step="0.02" value="0.88" /></div>
         <div class="field"><label>自動入庫門檻</label><input type="number" id="fwAutoApproveTh" min="0.65" max="0.99" step="0.02" value="0.90" /></div>
-        <div class="field"><label>每日 Teacher 上限(0=不限)</label><input type="number" id="fwDailyCap" min="0" max="500" step="5" value="40" /></div>
-        <div class="field"><label>Few-Shot 注入數(0-2)</label><input type="number" id="fwMaxFewShot" min="0" max="2" step="1" value="1" /></div>
+        <div class="field"><label>每日上限(0不限)</label><input type="number" id="fwDailyCap" min="0" max="500" step="5" value="40" /></div>
+        <div class="field">
+          <label>Teacher 思考深度</label>
+          <select id="fwThinkingLevel">
+            <option value="LOW">LOW（最快／慳 token）</option>
+            <option value="MEDIUM" selected>MEDIUM（預設平衡）</option>
+            <option value="HIGH">HIGH（最深／精細）</option>
+          </select>
+        </div>
+        <div class="field"><label>Few-Shot數(0-2)</label><input type="number" id="fwMaxFewShot" min="0" max="2" step="1" value="1" /></div>
       </div>
       <div class="meta" id="flywheelMsg" style="margin-top:4px;color:#7ef5b5;"></div>
       <div id="flywheelEvents" style="margin-top:6px;display:flex;flex-direction:column;gap:3px;max-height:90px;overflow-y:auto;"></div>
+    </div>
+
+    <div class="panel" id="thinkingComparePanel" style="display:none;margin-bottom:14px;border-color:rgba(124,111,247,0.55);background:rgba(124,111,247,0.08);">
+      <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+        <div>
+          <strong style="font-size:14px;">🔬 Teacher 思考深度對比（LOW vs MEDIUM vs HIGH）</strong>
+          <span class="meta" id="thinkingCompareMeta" style="margin-left:8px;"></span>
+        </div>
+        <button type="button" onclick="document.getElementById('thinkingComparePanel').style.display='none'">✕ 收起</button>
+      </div>
+      <div id="thinkingCompareGrid" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;"></div>
     </div>
 
     <div class="panel" style="margin-bottom:14px;border-color:rgba(245,196,81,0.35);">
@@ -1416,6 +1435,7 @@ DEBUG_HTML = """<!DOCTYPE html>
         document.getElementById('fwDivTh').value = String(cfg.diversity_sim_threshold ?? 0.88);
         document.getElementById('fwAutoApproveTh').value = String(cfg.auto_approve_threshold ?? 0.90);
         document.getElementById('fwDailyCap').value = String(cfg.daily_teacher_cap ?? 40);
+        document.getElementById('fwThinkingLevel').value = String(cfg.teacher_thinking_level || 'MEDIUM').toUpperCase();
         document.getElementById('fwMaxFewShot').value = String(cfg.max_few_shot ?? 1);
       }
 
@@ -1501,10 +1521,12 @@ DEBUG_HTML = """<!DOCTYPE html>
           <div class="row" style="margin:0;">
             <span class="badge b-wow">${esc(s.game_name || s.game_id)}</span>
             <span class="badge b-quiet">${esc(s.scene_type || 'other')} · ${esc(s.source || 'manual')}</span>
+            ${s.thinking_level ? `<span class="badge b-trigger">🧠 ${esc(s.thinking_level)}${s.teacher_ms ? ' ' + esc(s.teacher_ms) + 'ms' : ''}</span>` : ''}
             ${s.pinned ? '<span class="badge b-ok">📌 Few-Shot 優先</span>' : ''}
             <span class="meta">${esc(s.ts)}</span>
           </div>
           <div class="row" style="margin:0;">
+            <button type="button" onclick="compareThinkingSample('${esc(s.id)}')" title="用同一張圖對比 LOW / MEDIUM / HIGH 思考深度嘅標註質素同速度">🔬 對比思考</button>
             <button type="button" onclick="togglePinSample('${esc(s.id)}', ${s.pinned ? 'false' : 'true'})">${s.pinned ? '取消釘選' : '📌 釘選'}</button>
             <button type="button" class="danger" onclick="deleteSample('${esc(s.id)}')">🗑️</button>
           </div>
@@ -1514,6 +1536,74 @@ DEBUG_HTML = """<!DOCTYPE html>
         <pre class="sample-json">${esc(JSON.stringify(s.ground_truth, null, 2))}</pre>
       </div>`).join('');
     }
+    let activeCompareId = '';
+    let comparePollTimer = null;
+    function renderCompareSession(sess) {
+      const panel = document.getElementById('thinkingComparePanel');
+      const meta = document.getElementById('thinkingCompareMeta');
+      const cGrid = document.getElementById('thinkingCompareGrid');
+      if (!sess || !panel || !cGrid) return;
+      panel.style.display = 'block';
+      meta.textContent = `樣本：${sess.game_name || sess.game_id} / ${sess.sample_id}（建立於 ${sess.created_at}）`;
+      const levels = ['LOW', 'MEDIUM', 'HIGH'];
+      let allFinished = true;
+      cGrid.innerHTML = levels.map(lvl => {
+        const r = (sess.results && sess.results[lvl]) || { status: 'queued' };
+        if (r.status === 'queued') {
+          allFinished = false;
+          return `<div class="card" style="padding:10px;">
+            <div class="row" style="justify-content:space-between;"><strong>🧠 ${lvl}</strong><span class="badge b-trigger">⏳ 標註中...</span></div>
+            <div class="meta">等待桌寵送出雲端並回傳結果（需保持桌寵開啟）...</div>
+          </div>`;
+        }
+        if (r.status === 'error') {
+          return `<div class="card" style="padding:10px;border-color:#ff7675;">
+            <div class="row" style="justify-content:space-between;"><strong>🧠 ${lvl}</strong><span class="badge b-blocked">失敗</span></div>
+            <div class="meta" style="color:#ff9c9c;">${esc(r.error || 'unknown')}</div>
+          </div>`;
+        }
+        const confPct = Math.round((r.confidence || 0) * 100);
+        const lbl = r.label || {};
+        return `<div class="card" style="padding:10px;">
+          <div class="row" style="justify-content:space-between;">
+            <strong>🧠 ${lvl}</strong>
+            <span class="badge b-ok">${confPct}% · ${esc(r.elapsed_ms || 0)}ms</span>
+          </div>
+          <div class="meta" style="margin:4px 0;">模型：${esc(r.model_used || '-')} ｜ 場景：${esc(r.scene_type || '-')}</div>
+          <div class="summary" style="font-size:12.5px;">${esc(lbl.summary || '')}</div>
+          ${lbl.visual_scene ? `<div class="ev" style="font-size:11.5px;">👁️ ${esc(lbl.visual_scene)}</div>` : ''}
+          ${r.correction_note ? `<div class="meta" style="color:#ffd479;margin-bottom:4px;">💡 ${esc(r.correction_note)}</div>` : ''}
+          <pre class="sample-json" style="max-height:170px;">${esc(JSON.stringify(lbl, null, 2))}</pre>
+        </div>`;
+      }).join('');
+      if (allFinished && comparePollTimer) {
+        clearInterval(comparePollTimer);
+        comparePollTimer = null;
+      }
+    }
+    window.compareThinkingSample = async (id) => {
+      const msg = document.getElementById('flywheelMsg');
+      msg.textContent = '🔬 正在排入 LOW / MEDIUM / HIGH 三組思考深度對比（需部署最新 BFF 並保持桌寵開啟）...';
+      const res = await fetch('/v1/vision/samples/compare-thinking', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sample_id: id })
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        msg.textContent = '⚠️ 對比排入失敗：' + (data.error || 'unknown');
+        return;
+      }
+      activeCompareId = data.compare_id;
+      renderCompareSession(data.session);
+      document.getElementById('thinkingComparePanel').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      if (comparePollTimer) clearInterval(comparePollTimer);
+      comparePollTimer = setInterval(async () => {
+        if (!activeCompareId) return;
+        const sr = await fetch('/v1/vision/samples/compare-status?compare_id=' + encodeURIComponent(activeCompareId));
+        const sd = await sr.json();
+        if (sd && sd.ok && sd.session) renderCompareSession(sd.session);
+      }, 2000);
+    };
     window.approveDraftSample = async (id) => {
       const sumEl = document.getElementById('draftSum_' + id);
       await fetch('/v1/vision/samples/drafts/approve', {
@@ -1563,6 +1653,7 @@ DEBUG_HTML = """<!DOCTYPE html>
           diversity_sim_threshold: parseFloat(document.getElementById('fwDivTh').value) || 0.88,
           auto_approve_threshold: parseFloat(document.getElementById('fwAutoApproveTh').value) || 0.90,
           daily_teacher_cap: Number.isFinite(cap) && cap >= 0 ? cap : 40,
+          teacher_thinking_level: document.getElementById('fwThinkingLevel').value || 'MEDIUM',
           max_few_shot: parseInt(document.getElementById('fwMaxFewShot').value, 10) || 0,
         }),
       });
