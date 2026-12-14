@@ -13,3 +13,17 @@ sidecar/config/vision_settings.yaml
 **/__pycache__/
 *.py[cod]
 *$py.class
+
+# Local ML models & training artifacts (kept in GeminiPetWorkspace, never in repo)
+*.onnx
+*.gguf
+*.safetensors
+sidecar/stage_c/output/
+sidecar/stage_c/runs/
+sidecar/.venv-train/
+
+# Editor & OS files
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
