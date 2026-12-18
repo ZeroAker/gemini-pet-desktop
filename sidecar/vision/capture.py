@@ -100,6 +100,8 @@ class GpuScreenCapturer:
                 return frame_bgr[y1:y2, x1:x2].copy(), True
 
         # Mode B: Full monitor with black-box masking over private background apps
+        if not decision.mask_rects:
+            return frame_bgr, False
         out = frame_bgr.copy()
         for left, top, right, bottom in decision.mask_rects:
             x1 = max(0, min(w, left))
@@ -132,6 +134,25 @@ class GpuScreenCapturer:
         new_h = max(64, int(round(h * scale)))
         return cv2.resize(frame_bgr, (new_w, new_h), interpolation=cv2.INTER_AREA)
 
+    def encode_jpeg_b64(
+        self,
+        frame_bgr: np.ndarray,
+        *,
+        max_w: int,
+        max_h: int,
+        jpeg_quality: int | None = None,
+    ) -> tuple[str, int, int, int, float]:
+        t1 = time.perf_counter()
+        resized = self._resize_fit(frame_bgr, max_w, max_h)
+        q = int(jpeg_quality if jpeg_quality is not None else self.config.jpeg_quality)
+        ok, buf = cv2.imencode(".jpg", resized, [int(cv2.IMWRITE_JPEG_QUALITY), q])
+        if not ok:
+            raise RuntimeError("Failed to JPEG-encode captured frame")
+        raw_bytes = buf.tobytes()
+        b64 = base64.b64encode(raw_bytes).decode("ascii")
+        encode_ms = (time.perf_counter() - t1) * 1000.0
+        return b64, resized.shape[1], resized.shape[0], len(raw_bytes), encode_ms
+
     def capture(
         self,
         decision: PrivacyDecision,
@@ -142,6 +163,7 @@ class GpuScreenCapturer:
         crop_mode_override: str | None = None,
         check_diff: bool = False,
         include_raw_bgr: bool = False,
+        encode_jpeg: bool = True,
     ) -> CapturedImage:
         with self._lock:
             t0 = time.perf_counter()
@@ -153,28 +175,30 @@ class GpuScreenCapturer:
 
             diff = self._compute_proactive_diff(processed, update_baseline=check_diff)
 
-            t1 = time.perf_counter()
+            if not encode_jpeg:
+                return CapturedImage(
+                    jpeg_b64="",
+                    width=int(processed.shape[1]),
+                    height=int(processed.shape[0]),
+                    byte_size=0,
+                    capture_ms=capture_ms,
+                    encode_ms=0.0,
+                    frame_diff=diff,
+                    crop_applied=cropped,
+                    raw_bgr=processed if include_raw_bgr else None,
+                )
+
             default_w = self.config.detail_max_width if detail else self.config.proactive_max_width
             default_h = self.config.detail_max_height if detail else self.config.proactive_max_height
             max_w = max(320, min(3840, int(max_width_override))) if max_width_override else default_w
             max_h = max(180, min(2160, int(max_height_override))) if max_height_override else default_h
-            resized = self._resize_fit(processed, max_w, max_h)
-            ok, buf = cv2.imencode(
-                ".jpg",
-                resized,
-                [int(cv2.IMWRITE_JPEG_QUALITY), self.config.jpeg_quality],
-            )
-            if not ok:
-                raise RuntimeError("Failed to JPEG-encode captured frame")
-            raw_bytes = buf.tobytes()
-            b64 = base64.b64encode(raw_bytes).decode("ascii")
-            encode_ms = (time.perf_counter() - t1) * 1000.0
+            b64, enc_w, enc_h, byte_len, encode_ms = self.encode_jpeg_b64(processed, max_w=max_w, max_h=max_h)
 
             return CapturedImage(
                 jpeg_b64=b64,
-                width=resized.shape[1],
-                height=resized.shape[0],
-                byte_size=len(raw_bytes),
+                width=enc_w,
+                height=enc_h,
+                byte_size=byte_len,
                 capture_ms=capture_ms,
                 encode_ms=encode_ms,
                 frame_diff=diff,

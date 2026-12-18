@@ -417,16 +417,15 @@ class StreamWatcher:
             if cfg.get("wow_only") and not wow_version and not force_scout:
                 return {"ok": True, "stage": "skipped_non_wow", "app": decision.foreground_title}
 
-            # Stage 0: 4K DXGI grab in RAM (~3ms)
+            # Stage 0: 4K DXGI grab in RAM (~3ms) without JPEG encoding until Stage 1/2 actually triggers!
             crop_mode = overrides.get("crop_mode") or ctx.settings.capture.crop_mode
             img = ctx.capturer.capture(
                 decision,
                 detail=False,
-                max_width_override=int(overrides.get("max_width") or 1600),
-                max_height_override=int(overrides.get("max_height") or 900),
                 crop_mode_override=str(crop_mode),
                 check_diff=False,
                 include_raw_bgr=True,
+                encode_jpeg=False,
             )
             raw_bgr = img.raw_bgr
             if raw_bgr is None:
@@ -507,15 +506,27 @@ class StreamWatcher:
                     self._stats["skipped_static"] += 1
                 return {"ok": True, "stage": "skipped_static", "global_diff": round(global_diff, 2), "roi_diff": round(roi_diff, 2)}
 
-            # Gate 1.5: Respect normal scout interval (e.g. 3s), UNLESS a big ROI/window spike OR Bridge event occurs!
+            # Gate 1.5: Respect scout interval!
+            # In 3D open-world/action games (e.g. NTE), camera rotation makes global_diff 35..55 every frame,
+            # so NEVER let global_diff bypass interval_sec during active games (avoids hammering GPU every ~1.8s).
+            atlas_matched = (not wow_version) and (
+                ctx.game_atlas.match_profile(
+                    decision.foreground_process,
+                    decision.foreground_title,
+                    decision.foreground_exe_path,
+                )
+                is not None
+            )
+            is_game_foreground = bool(wow_version or atlas_matched)
             interval_sec = float(cfg.get("interval_sec", 3.0))
+            effective_interval = max(interval_sec, 6.0) if is_game_foreground else interval_sec
             is_spike = (
                 window_switched
                 or bridge_fast_evt is not None
-                or roi_diff >= max(8.0, float(cfg["roi_diff_threshold"]) * 3.0)
-                or global_diff >= max(14.0, float(cfg["diff_threshold"]) * 6.0)
+                or (bool(ver_rois) and roi_diff >= max(8.0, float(cfg["roi_diff_threshold"]) * 3.0))
+                or (not is_game_foreground and global_diff >= max(14.0, float(cfg["diff_threshold"]) * 6.0))
             )
-            if not force_scout and not is_spike and self._last_scout_at > 0 and (now_ts - self._last_scout_at) < interval_sec:
+            if not force_scout and not is_spike and self._last_scout_at > 0 and (now_ts - self._last_scout_at) < effective_interval:
                 return {"ok": True, "stage": "interval_wait"}
 
             # Gate 2: Cooldown check (Player Death event BYPASSES cooldown immediately!)
@@ -650,6 +661,12 @@ class StreamWatcher:
 
             use_wow = bool(wow_version and wow_profile and wow_profile.get("enabled", True))
             if use_wow and wow_version and wow_profile is not None:
+                if not hires_base_b64 and hires_raw_bgr is not None:
+                    hires_base_b64, hires_w, hires_h, _, _ = ctx.capturer.encode_jpeg_b64(
+                        hires_raw_bgr,
+                        max_w=int(overrides.get("max_width") or 1600),
+                        max_h=int(overrides.get("max_height") or 900),
+                    )
                 scout_evt_type = str(scout_res.get("event_type") or "").strip().lower()
                 is_bridge_instant = (
                     used_mode in ("bridge_fast", "bridge_death_instant")

@@ -276,12 +276,13 @@ class LocalVlmClient:
             if use_legacy_prefill and include_think_flag:
                 messages.append({"role": "assistant", "content": "<think>\n\n</think>\n"})
 
+            num_ctx = 6144 if few_shot_messages else 4096
             body: dict[str, Any] = {
                 "model": model_name,
                 "stream": False,
                 "keep_alive": self.config.keep_alive,
                 "format": schema,
-                "options": {"temperature": 0.0, "num_predict": num_predict},
+                "options": {"temperature": 0.0, "num_predict": num_predict, "num_ctx": num_ctx},
                 "messages": messages,
             }
             if include_think_flag:
