@@ -1395,6 +1395,11 @@ DEBUG_HTML = """<!DOCTYPE html>
     window.sendFrameToTeacher = async (idx) => {
       const it = latestLogs[idx];
       if (!it || !it.frame_id) return;
+      const manualHint = window.prompt(
+        '可選填「人工補充提示」俾 Teacher（例如：目前操作角色係殘虹，正用幻境打斑蝶；留空可直接送出）：',
+        ''
+      );
+      if (manualHint === null) return;
       const gid = it.wow_version
         ? ('wow-' + it.wow_version)
         : ((it.game_atlas && it.game_atlas.game_id) || 'general');
@@ -1410,6 +1415,7 @@ DEBUG_HTML = """<!DOCTYPE html>
           game_name: gname,
           ground_truth_hints: (it.visible_evidence || []).join(' ｜ '),
           student_draft: it.summary || '',
+          manual_hint: manualHint.trim(),
         }),
       });
       const data = await res.json();
@@ -1417,6 +1423,31 @@ DEBUG_HTML = """<!DOCTYPE html>
         alert('✅ 已排入雲端 Gemini 4 Teacher 標註！完成後會自動入庫或顯示喺「📚 多遊戲範例庫」分頁。');
       } else {
         alert('⚠️ 排入失敗：' + (data.error || 'unknown'));
+      }
+    };
+
+    window.relabelWithTeacher = async (targetId, isDraft) => {
+      const manualHint = window.prompt(
+        '輸入「人工補充提示」再交俾 Teacher 重新標註（例如：目前操作角色係殘虹，係戰鬥中唔係發呆）：',
+        ''
+      );
+      if (manualHint === null) return;
+      const res = await fetch('/v1/vision/samples/relabel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: targetId,
+          is_draft: Boolean(isDraft),
+          manual_hint: manualHint.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (data.ok) {
+        const msg = document.getElementById('flywheelMsg');
+        if (msg) msg.textContent = '🔁 已排入 Teacher 人工補充重標（' + (data.thinking_level || 'MEDIUM') + '），完成後會自動更新！';
+        loadSamples(false);
+      } else {
+        alert('⚠️ 排入重標失敗：' + (data.error || 'unknown'));
       }
     };
 
@@ -1492,6 +1523,7 @@ DEBUG_HTML = """<!DOCTYPE html>
                   <span class="badge b-trigger">${esc(d.scene_type)} · ${confPct}%</span>
                 </div>
                 <div class="row" style="margin:0;">
+                  <button type="button" onclick="relabelWithTeacher('${esc(d.id)}', true)" title="輸入人工補充提示，交由 Teacher 重新標註此草稿">🤖 補充重標</button>
                   <button type="button" class="primary" onclick="approveDraftSample('${esc(d.id)}')">✅ 確認入庫</button>
                   <button type="button" class="danger" onclick="dismissDraftSample('${esc(d.id)}')">✕</button>
                 </div>
@@ -1526,6 +1558,7 @@ DEBUG_HTML = """<!DOCTYPE html>
             <span class="meta">${esc(s.ts)}</span>
           </div>
           <div class="row" style="margin:0;">
+            <button type="button" onclick="relabelWithTeacher('${esc(s.id)}', false)" title="輸入人工補充提示，交由 Teacher 重新標註並覆寫此範例">🤖 補充重標</button>
             <button type="button" onclick="compareThinkingSample('${esc(s.id)}')" title="用同一張圖對比 LOW / MEDIUM / HIGH 思考深度嘅標註質素同速度">🔬 對比思考</button>
             <button type="button" onclick="togglePinSample('${esc(s.id)}', ${s.pinned ? 'false' : 'true'})">${s.pinned ? '取消釘選' : '📌 釘選'}</button>
             <button type="button" class="danger" onclick="deleteSample('${esc(s.id)}')">🗑️</button>

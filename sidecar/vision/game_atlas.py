@@ -457,7 +457,8 @@ def score_active_squad_pink_ring(crop_bgr: np.ndarray) -> float:
         arc_weighted = 0.25 * d_l + 0.50 * d_c + 0.25 * d_r
 
         inner_pink = float(np.mean(pink[inner])) if np.any(inner) else 0.0
-        eff = max(0.0, arc_weighted * center_gate * continuity - 0.30 * max(0.0, inner_pink - 0.25))
+        # Keep penalty mild so crimson/red-haired characters (e.g. 殘虹) are not suppressed when active
+        eff = max(0.0, arc_weighted * center_gate * continuity - 0.18 * max(0.0, inner_pink - 0.32))
         if eff > best_score:
             best_score = eff
     return round(best_score, 4)
@@ -1959,8 +1960,12 @@ class GameAtlasStore:
             sec_ring = squad_ring_scores[1][0] if len(squad_ring_scores) > 1 else 0.0
             if (
                 top_item is not None
-                and top_ring >= 0.17
-                and (len(squad_ring_scores) == 1 or (top_ring - sec_ring) >= 0.08)
+                and top_ring >= 0.14
+                and (
+                    len(squad_ring_scores) == 1
+                    or (top_ring - sec_ring) >= 0.05
+                    or (sec_ring > 0.0 and top_ring >= sec_ring * 1.45)
+                )
             ):
                 active_char = top_item
 
@@ -2007,9 +2012,9 @@ def format_atlas_prompt_block(
 ) -> str:
     lines: list[str] = []
     if active_char:
-        lore_part = f" ｜ 角色資料：{active_char['lore']}" if active_char.get("lore") else ""
+        lore_part = f" ｜ {active_char['lore']}" if active_char.get("lore") else ""
         lines.append(
-            f"  - [ACTIVE_CHAR] 目前操作角色：{active_char['name']} (視覺比對可信度 {int(round(active_char['score'] * 100))}%){lore_part}"
+            f"  - [ACTIVE_CHAR] 目前操作角色（背景參考）：{active_char['name']} ({int(round(active_char['score'] * 100))}%){lore_part}"
         )
     if squad_members:
         names = [
@@ -2018,10 +2023,10 @@ def format_atlas_prompt_block(
             if not active_char or m["entity_id"] != active_char["entity_id"]
         ]
         if names:
-            lines.append(f"  - [SQUAD] 隊伍其他成員：{', '.join(names)}")
+            lines.append(f"  - [SQUAD] 隊伍成員：{', '.join(names)}")
         if not active_char:
-            # Surface lore of first recognized squad member if ACTIVE_CHAR wasn't separately calibrated
-            lore_bits = [f"{m['name']}：{m['lore']}" for m in squad_members[:2] if m.get("lore")]
+            # Surface concise lore for all recognized squad members (up to 4) so VLM/Teacher can match the 3D character on screen
+            lore_bits = [f"{m['name']}：{str(m['lore'])[:36]}" for m in squad_members[:4] if m.get("lore")]
             if lore_bits:
                 lines.append("  - [SQUAD_LORE] " + " ｜ ".join(lore_bits))
     boss_ents = [
@@ -2033,7 +2038,7 @@ def format_atlas_prompt_block(
         lines.append(f"  - [MULTI_BOSS] 目前為多 Boss 同時戰鬥（共 {len(boss_ents)} 隻）：{boss_names_joined}")
     for ent in other_entities:
         cat_zh = ENTITY_CATEGORY_ZH.get(ent.get("category", ""), "物件")
-        lore_part = f" ｜ 資料：{ent['lore']}" if ent.get("lore") else ""
+        lore_part = f" ｜ {ent['lore']}" if ent.get("lore") else ""
         lines.append(f"  - [{ent['slot']}] 已辨識{cat_zh}：{ent['name']} ({int(round(ent['score'] * 100))}%){lore_part}")
     for slot in ("ZONE", "BOSS", "BOSS_2", "BOSS_3", "BOSS_4", "DIALOG"):
         txt = str(ocr_texts.get(slot) or "").strip()
@@ -2044,9 +2049,9 @@ def format_atlas_prompt_block(
         return ""
 
     header = (
-        f"LOCAL GAME VISUAL ATLAS & HUD RECOGNITION FOR '{display_name}' "
-        "(VERIFIED GROUND TRUTH — ALWAYS USE THESE EXACT CHARACTER/OBJECT NAMES; "
-        "NEVER DESCRIBE A RECOGNIZED CHARACTER BY GENERIC APPEARANCE SUCH AS '紅髮貓耳少女' OR '某女高中生'):"
+        f"GAME VISUAL ATLAS BACKGROUND REFERENCE FOR '{display_name}' "
+        "(VERIFIED GROUND TRUTH — use exact official names when describing the controlled character/boss; "
+        "NEVER use generic appearance labels like '紅髮貓耳少女'):"
     )
     return header + "\n" + "\n".join(lines)
 
@@ -2119,14 +2124,19 @@ def build_atlas_evidence_and_keywords(
 
 
 def merge_atlas_into_parsed(parsed: dict[str, Any], atlas_res: dict[str, Any] | None) -> dict[str, Any]:
-    """Prepend verified Visual Atlas entity evidence & keywords into VLM output."""
+    """Merge verified Visual Atlas facts into VLM output while keeping active_char as background context."""
     if not atlas_res or not atlas_res.get("ok"):
         return parsed
 
     atlas_ev = [str(e).strip() for e in (atlas_res.get("evidence_lines") or []) if str(e).strip()]
     vlm_ev = [str(e).strip() for e in (parsed.get("visible_evidence") or []) if str(e).strip()]
+    # Prioritize Boss / Zone / non-character atlas facts + concrete VLM scene facts first,
+    # keeping active/squad character lines as background fallback so they don't crowd out scene actions.
+    high_pri_atlas = [line for line in atlas_ev if not line.startswith(("操作角色：", "隊友：", "隊伍角色："))]
+    bg_char_atlas = [line for line in atlas_ev if line.startswith(("操作角色：", "隊友：", "隊伍角色："))]
+
     merged_ev: list[str] = []
-    for line in atlas_ev + vlm_ev:
+    for line in high_pri_atlas + vlm_ev + bg_char_atlas:
         if line not in merged_ev:
             merged_ev.append(line)
         if len(merged_ev) >= 4:

@@ -430,7 +430,7 @@ class GameSampleStore:
                     "(visible_evidence, summary, keywords, mood_hint)."
                 )
             if gt_hints:
-                user_prompt += f"\nContext hints: {gt_hints[:400]}"
+                user_prompt += f"\nContext hints: {gt_hints[:900]}"
 
             record = {
                 "id": s["id"],
@@ -532,6 +532,7 @@ class GameSampleStore:
         pinned: bool = False,
         note: str = "",
         ground_truth_hints: str = "",
+        manual_hint: str = "",
         sample_id: str = "",
         thinking_level: str = "",
         model_used: str = "",
@@ -569,10 +570,13 @@ class GameSampleStore:
                 "source": source,
                 "pinned": bool(pinned),
                 "note": redact_sensitive_text(str(note or "")).strip()[:160],
-                "ground_truth_hints": redact_sensitive_text(str(ground_truth_hints or "")).strip()[:500],
+                "ground_truth_hints": redact_sensitive_text(str(ground_truth_hints or "")).strip()[:1200],
                 "image_file": img_name,
                 "ground_truth": gt,
             }
+            clean_manual = redact_sensitive_text(str(manual_hint or "")).strip()[:600]
+            if clean_manual:
+                entry["manual_hint"] = clean_manual
             if thinking_level:
                 entry["thinking_level"] = str(thinking_level).upper()
             if model_used:
@@ -694,6 +698,7 @@ class GameSampleStore:
         raw_bgr: np.ndarray,
         ground_truth_hints: str = "",
         student_draft: str = "",
+        manual_hint: str = "",
         force: bool = False,
     ) -> dict[str, Any] | None:
         """Diversity-filtered background frame harvester -> queues Teacher distillation job."""
@@ -740,6 +745,7 @@ class GameSampleStore:
         if thinking_level not in VALID_THINKING_LEVELS:
             thinking_level = "MEDIUM"
 
+        clean_manual = redact_sensitive_text(str(manual_hint or "")).strip()[:600]
         with self._lock:
             self._last_harvest_at[gid] = now
             self._bump_daily_teacher_used()
@@ -755,18 +761,97 @@ class GameSampleStore:
                     "image_base64": img_b64,
                     "ground_truth_hints": str(ground_truth_hints or "")[:1500],
                     "student_draft": str(student_draft or "")[:650],
+                    "manual_hint": clean_manual,
                     "thinking_level": thinking_level,
                     "_bgr": raw_bgr.copy(),
                 }
             )
+        hint_tag = f"（含人工補充：{clean_manual[:24]}）" if clean_manual else ""
         self._record_event(
             {
                 "game_id": gid,
                 "status": "queued",
-                "detail": f"📸 已採集多樣化畫面（{game_name}），排入雲端 Teacher [{thinking_level}] 標註...",
+                "detail": f"📸 已採集多樣化畫面（{game_name}），排入雲端 Teacher [{thinking_level}] 標註{hint_tag}...",
             }
         )
         return {"job_id": job_id, "game_id": gid, "thinking_level": thinking_level}
+
+    def relabel_with_teacher(
+        self,
+        target_id: str,
+        *,
+        is_draft: bool = False,
+        manual_hint: str = "",
+    ) -> dict[str, Any]:
+        """Re-queue an existing draft or saved sample for Teacher re-annotation with an optional human supplement."""
+        tid = re.sub(r"[^a-zA-Z0-9_-]", "", str(target_id or ""))
+        if not tid:
+            return {"ok": False, "error": "缺少 target_id"}
+        clean_manual = redact_sensitive_text(str(manual_hint or "")).strip()[:600]
+        target: dict[str, Any] | None = None
+        if is_draft:
+            for d in self.load_drafts():
+                if d.get("id") == tid:
+                    target = d
+                    break
+        else:
+            for s in self._load_samples(force=True):
+                if s.get("id") == tid:
+                    target = s
+                    break
+        if not target:
+            return {"ok": False, "error": "找不到對應的草稿或標準範例"}
+
+        img_bytes = self.get_image_bytes(tid, is_draft=is_draft)
+        if not img_bytes:
+            return {"ok": False, "error": "找不到對應截圖檔案"}
+        arr = np.frombuffer(img_bytes, dtype=np.uint8)
+        raw_bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if raw_bgr is None or raw_bgr.size == 0:
+            return {"ok": False, "error": "無法解碼截圖"}
+
+        cfg = self.load_config()
+        thinking_level = str(cfg.get("teacher_thinking_level") or "MEDIUM").upper()
+        if thinking_level not in VALID_THINKING_LEVELS:
+            thinking_level = "MEDIUM"
+
+        gid = str(target.get("game_id") or "general")
+        gname = str(target.get("game_name") or gid)
+        is_wow = gid.startswith("wow")
+        img_b64 = base64.b64encode(img_bytes).decode("ascii")
+        hints = str(target.get("ground_truth_hints") or "")[:1500]
+        prev_draft = str(target.get("student_draft") or (target.get("ground_truth") or {}).get("summary") or "")[:650]
+        job_id = f"job_lbl_re_{uuid.uuid4().hex[:8]}"
+
+        with self._lock:
+            self._bump_daily_teacher_used()
+            self._pending_jobs.append(
+                {
+                    "job_id": job_id,
+                    "type": "teacher_label",
+                    "game_id": gid,
+                    "game_name": gname[:80],
+                    "is_wow": is_wow,
+                    "image_base64": img_b64,
+                    "ground_truth_hints": hints,
+                    "student_draft": prev_draft,
+                    "manual_hint": clean_manual,
+                    "thinking_level": thinking_level,
+                    "_bgr": raw_bgr,
+                    "_replace_sample_id": "" if is_draft else tid,
+                    "_replace_pinned": False if is_draft else bool(target.get("pinned", False)),
+                    "_replace_draft_id": tid if is_draft else "",
+                }
+            )
+        hint_tag = f"（補充：{clean_manual[:28]}）" if clean_manual else ""
+        self._record_event(
+            {
+                "game_id": gid,
+                "status": "queued",
+                "detail": f"🔁 已排入人工補充重標 [{gname} / {tid}] [{thinking_level}]{hint_tag}",
+            }
+        )
+        return {"ok": True, "job_id": job_id, "target_id": tid, "thinking_level": thinking_level}
 
     def queue_thinking_comparison(self, sample_id: str) -> dict[str, Any]:
         """Queue LOW, MEDIUM, and HIGH Teacher evaluations on the exact same saved sample for side-by-side comparison."""
@@ -820,6 +905,7 @@ class GameSampleStore:
                         "image_base64": img_b64,
                         "ground_truth_hints": hints,
                         "student_draft": "",
+                        "manual_hint": str(target.get("manual_hint") or "")[:600],
                         "thinking_level": lvl,
                         "_compare_id": cmp_id,
                         "_compare_level": lvl,
@@ -935,17 +1021,29 @@ class GameSampleStore:
 
         cfg = self.load_config()
         auto_th = float(cfg.get("auto_approve_threshold", 0.90))
-        if conf >= auto_th:
+        manual_hint = str(job.get("manual_hint") or "").strip()
+        replace_sid = str(job.get("_replace_sample_id") or "").strip()
+        replace_did = str(job.get("_replace_draft_id") or "").strip()
+        if replace_did:
+            self.dismiss_draft(replace_did)
+        if manual_hint and not note:
+            note = f"人工補充：{manual_hint[:120]}"
+        elif manual_hint and manual_hint[:20] not in note:
+            note = f"{note} ｜ 人工補充：{manual_hint[:80]}"[:160]
+
+        if conf >= auto_th or bool(replace_sid):
             saved = self.save_sample(
                 game_id=gid,
                 game_name=gname,
                 ground_truth=label,
                 bgr=bgr,
                 scene_type=scene_type,
-                source="teacher_auto",
-                pinned=False,
+                source="teacher_manual" if manual_hint else "teacher_auto",
+                pinned=bool(job.get("_replace_pinned", False)),
                 note=note,
                 ground_truth_hints=str(job.get("ground_truth_hints") or ""),
+                manual_hint=manual_hint,
+                sample_id=replace_sid,
                 thinking_level=thinking_level,
                 model_used=model_used,
                 teacher_ms=teacher_ms,
@@ -955,7 +1053,7 @@ class GameSampleStore:
                 {
                     "game_id": gid,
                     "status": "auto_approved",
-                    "detail": f"✅ Teacher [{thinking_level}{ms_tag}] 自動入庫 [{gname}/{scene_type}]（{int(round(conf * 100))}%）{(' · ' + note[:48]) if note else ''}",
+                    "detail": f"✅ Teacher [{thinking_level}{ms_tag}] {'已覆寫更新' if replace_sid else '自動入庫'} [{gname}/{scene_type}]（{int(round(conf * 100))}%）{(' · ' + note[:48]) if note else ''}",
                 }
             )
             return {"ok": True, "action": "auto_approved", "sample": saved}
@@ -983,7 +1081,8 @@ class GameSampleStore:
                 "model_used": model_used,
                 "teacher_ms": teacher_ms,
                 "correction_note": note,
-                "ground_truth_hints": str(job.get("ground_truth_hints") or "")[:500],
+                "ground_truth_hints": str(job.get("ground_truth_hints") or "")[:1200],
+                "manual_hint": manual_hint[:600],
                 "student_draft": str(job.get("student_draft") or "")[:400],
                 "ground_truth": sanitized_lbl,
             }

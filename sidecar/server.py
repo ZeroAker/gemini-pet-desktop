@@ -1314,15 +1314,41 @@ def make_handler(ctx: VisionServiceContext, server_ref: list[ThreadingHTTPServer
                         return
                     gid = str(body.get("game_id") or "general").strip()
                     gname = str(body.get("game_name") or cached.get("app_title") or gid).strip()
+                    gt_hints = str(body.get("ground_truth_hints") or "").strip()
+                    # Enrich with live GameAtlas background reference ([ACTIVE_CHAR] / [SQUAD]) when available
+                    if gid and not gid.startswith("wow") and "[ACTIVE_CHAR]" not in gt_hints and "[SQUAD]" not in gt_hints:
+                        try:
+                            atlas_now = ctx.game_atlas.analyze_frame(
+                                raw_bgr,
+                                game_id_override=gid,
+                                ocr_worker=ctx.ocr_engine,
+                                allow_auto_learn=False,
+                            )
+                            atlas_blk = str((atlas_now or {}).get("prompt_block") or "").strip()
+                            if atlas_blk:
+                                gt_hints = f"{atlas_blk}\n{gt_hints}".strip() if gt_hints else atlas_blk
+                        except Exception:
+                            pass
                     queued = ctx.game_samples.maybe_harvest_frame(
                         game_id=gid,
                         game_name=gname,
                         raw_bgr=raw_bgr,
-                        ground_truth_hints=str(body.get("ground_truth_hints") or ""),
+                        ground_truth_hints=gt_hints,
                         student_draft=str(body.get("student_draft") or ""),
+                        manual_hint=str(body.get("manual_hint") or ""),
                         force=True,
                     )
                     self._send_json(200, {"ok": bool(queued), "queued": queued})
+                elif path_only == "/v1/vision/samples/relabel":
+                    tid = str(body.get("id") or body.get("target_id") or "").strip()
+                    is_draft = bool(body.get("is_draft", False))
+                    manual_hint = str(body.get("manual_hint") or "")
+                    res = ctx.game_samples.relabel_with_teacher(
+                        tid,
+                        is_draft=is_draft,
+                        manual_hint=manual_hint,
+                    )
+                    self._send_json(200 if res.get("ok") else 400, res)
                 elif path_only == "/v1/vision/samples/pin":
                     sid = str(body.get("id") or "").strip()
                     upd = ctx.game_samples.toggle_pin(sid, bool(body.get("pinned", False)))
