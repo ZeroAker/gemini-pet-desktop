@@ -270,6 +270,7 @@ class StreamWatcher:
         self._last_trigger_at: float = 0.0
         self._last_death_react_at: float = 0.0
         self._last_atlas_scan_at: float = 0.0
+        self._last_was_non_wow_game: bool = False
         self._last_scout_jpeg: bytes | None = None
 
         self._stats: dict[str, Any] = {
@@ -384,7 +385,8 @@ class StreamWatcher:
                     logger.warning("StreamWatcher tick error: %s", exc)
                     with self._lock:
                         self._stats["last_error"] = str(exc)[:180]
-            self._stop_event.wait(timeout=1.0)
+            wait_sec = 2.5 if self._last_was_non_wow_game else 1.0
+            self._stop_event.wait(timeout=wait_sec)
 
     def run_single_tick(self, *, force_scout: bool = False, force_stage2: bool = False) -> dict[str, Any]:
         if not self._tick_lock.acquire(blocking=False):
@@ -417,6 +419,40 @@ class StreamWatcher:
             if cfg.get("wow_only") and not wow_version and not force_scout:
                 return {"ok": True, "stage": "skipped_non_wow", "app": decision.foreground_title}
 
+            atlas_matched = (not wow_version) and (
+                ctx.game_atlas.match_profile(
+                    decision.foreground_process,
+                    decision.foreground_title,
+                    decision.foreground_exe_path,
+                )
+                is not None
+            )
+            self._last_was_non_wow_game = bool(atlas_matched)
+            is_game_foreground = bool(wow_version or atlas_matched)
+            win_key = f"{decision.foreground_process}|{decision.foreground_title}"
+            window_switched = bool(self._last_window_key and win_key != self._last_window_key)
+            now_ts = time.time()
+
+            # Pre-capture fast cooldown skip for registered non-WoW 3D games:
+            # Skip 4K DXGI grab completely during react_cooldown_sec unless background GameAtlas scan is due (>=10s).
+            in_cooldown = (
+                self._last_trigger_at > 0
+                and (now_ts - self._last_trigger_at) < int(cfg["react_cooldown_sec"])
+            )
+            atlas_due = (now_ts - self._last_atlas_scan_at) >= 10.0
+            if (
+                atlas_matched
+                and not force_scout
+                and not force_stage2
+                and not window_switched
+                and in_cooldown
+                and not atlas_due
+            ):
+                with self._lock:
+                    self._stats["skipped_cooldown"] += 1
+                    self._stats["last_app"] = decision.foreground_title[:80]
+                return {"ok": True, "stage": "skipped_cooldown"}
+
             # Stage 0: 4K DXGI grab in RAM (~3ms) without JPEG encoding until Stage 1/2 actually triggers!
             crop_mode = overrides.get("crop_mode") or ctx.settings.capture.crop_mode
             img = ctx.capturer.capture(
@@ -431,8 +467,6 @@ class StreamWatcher:
             if raw_bgr is None:
                 return {"ok": False, "error": "No raw BGR frame captured"}
 
-            win_key = f"{decision.foreground_process}|{decision.foreground_title}"
-            window_switched = bool(self._last_window_key and win_key != self._last_window_key)
             if window_switched:
                 self._rolling_buffer.clear()
                 self._prev_thumb_gray = None
@@ -478,10 +512,8 @@ class StreamWatcher:
                 self._stats["last_roi_diff"] = round(roi_diff, 2)
                 self._stats["last_app"] = decision.foreground_title[:80]
 
-            # Stage 0 Background Game Visual Atlas Auto-Discovery (<2ms OpenCV, 0 VLM cost!):
-            # Runs every 4s for registered non-WoW games regardless of static-screen skip or react cooldown,
-            # so new games auto-calibrate and all 4 party characters auto-learn immediately while playing!
-            if not wow_version and (now_ts - self._last_atlas_scan_at) >= 4.0:
+            # Stage 0 Background Game Visual Atlas Auto-Discovery (0 VLM cost; 24x24 ROI cache skips DINOv2 when unchanged):
+            if not wow_version and (now_ts - self._last_atlas_scan_at) >= 10.0:
                 self._last_atlas_scan_at = now_ts
                 try:
                     ctx.game_atlas.background_discover_frame(
@@ -508,18 +540,9 @@ class StreamWatcher:
 
             # Gate 1.5: Respect scout interval!
             # In 3D open-world/action games (e.g. NTE), camera rotation makes global_diff 35..55 every frame,
-            # so NEVER let global_diff bypass interval_sec during active games (avoids hammering GPU every ~1.8s).
-            atlas_matched = (not wow_version) and (
-                ctx.game_atlas.match_profile(
-                    decision.foreground_process,
-                    decision.foreground_title,
-                    decision.foreground_exe_path,
-                )
-                is not None
-            )
-            is_game_foreground = bool(wow_version or atlas_matched)
+            # so enforce >=15s interval and never let global_diff bypass it.
             interval_sec = float(cfg.get("interval_sec", 3.0))
-            effective_interval = max(interval_sec, 6.0) if is_game_foreground else interval_sec
+            effective_interval = max(interval_sec, 15.0) if is_game_foreground else interval_sec
             is_spike = (
                 window_switched
                 or bridge_fast_evt is not None

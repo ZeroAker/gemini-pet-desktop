@@ -512,6 +512,7 @@ class GameAtlasStore:
         self._seen_unknowns: dict[str, deque[dict[str, np.ndarray]]] = {}
         self._seen_boss_texts: dict[str, set[str]] = {}
         self._slot_stability: dict[tuple[str, str], dict[str, Any]] = {}
+        self._bg_roi_thumbs: dict[tuple[str, str], tuple[np.ndarray, dict[str, Any]]] = {}
         self._last_auto_cal_at: dict[str, float] = {}
         self._last_auto_id_at: dict[str, float] = {}
         self._daily_cloud_counts: dict[str, tuple[str, int]] = {}
@@ -801,6 +802,8 @@ class GameAtlasStore:
             else:
                 entities.append(sanitized)
             self._write_entities(gid, entities)
+            for key in [k for k in self._bg_roi_thumbs if k[0] == gid]:
+                self._bg_roi_thumbs.pop(key, None)
             return dict(sanitized)
 
     def delete_entity(self, game_id: str, entity_id: str, image_name: str = "") -> bool:
@@ -840,6 +843,8 @@ class GameAtlasStore:
                             pass
             if changed:
                 self._write_entities(gid, new_entities)
+                for key in [k for k in self._bg_roi_thumbs if k[0] == gid]:
+                    self._bg_roi_thumbs.pop(key, None)
                 if deleted_full:
                     # Reset session dedupe caches so manually deleted entities (e.g. re-testing Boss auto-learn)
                     # can be re-learned immediately without restarting the Sidecar!
@@ -1172,7 +1177,24 @@ class GameAtlasStore:
                 slot_match_cache[slot] = (crop, None)
                 continue
             cats = ("character",) if slot in PORTRAIT_SLOT_NAMES else None
+            # 24x24 grayscale ROI cache: skip DINOv2-small CPU ONNX inference when a matched slot is visually unchanged
+            gray_crop = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) if crop.ndim == 3 else crop
+            thumb24 = cv2.resize(gray_crop, (24, 24), interpolation=cv2.INTER_AREA)
+            cache_key = (gid, slot)
+            cached_entry = self._bg_roi_thumbs.get(cache_key)
+            if cached_entry is not None:
+                prev_thumb, prev_match = cached_entry
+                if prev_match.get("matched") and float(np.mean(cv2.absdiff(thumb24, prev_thumb))) < 2.5:
+                    m = prev_match
+                    slot_match_cache[slot] = (crop, m)
+                    if slot in squad_slots and m.get("matched"):
+                        matched_squad_now += 1
+                    continue
             m = self.match_crop(gid, crop, threshold=threshold, categories=cats)
+            if m.get("matched"):
+                self._bg_roi_thumbs[cache_key] = (thumb24, m)
+            else:
+                self._bg_roi_thumbs.pop(cache_key, None)
             slot_match_cache[slot] = (crop, m)
             if slot in squad_slots and m.get("matched"):
                 matched_squad_now += 1
