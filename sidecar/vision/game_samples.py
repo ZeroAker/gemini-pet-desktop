@@ -111,18 +111,29 @@ def sanitize_flywheel_config(raw: Any) -> dict[str, Any]:
     }
 
 
+_NOISE_EVIDENCE_RE = re.compile(
+    r"^\s*(?:uid|player\s*id|account\s*id|server\s*id|ping|fps|latency|ms)\s*[:：=]?\s*[\dA-Za-z._-]+\s*$",
+    re.IGNORECASE,
+)
+_NOISE_KEYWORDS = {"uid", "fps", "ping", "latency", "watermark", "serverid", "playerid"}
+
+
 def sanitize_generic_label(raw: Any) -> dict[str, Any]:
     src = raw if isinstance(raw, dict) else {}
     ev_raw = src.get("visible_evidence")
     evidence: list[str] = []
     if isinstance(ev_raw, list):
-        for item in ev_raw[:4]:
+        for item in ev_raw[:6]:
             if isinstance(item, str) and item.strip():
-                evidence.append(redact_sensitive_text(item).strip()[:95])
+                cl = redact_sensitive_text(item).strip()[:95]
+                if cl and not _NOISE_EVIDENCE_RE.match(cl):
+                    evidence.append(cl)
+                    if len(evidence) >= 4:
+                        break
     elif isinstance(ev_raw, str) and ev_raw.strip():
         for line in re.split(r"[\n｜|]+", ev_raw):
             cl = redact_sensitive_text(line).strip()[:95]
-            if cl:
+            if cl and not _NOISE_EVIDENCE_RE.match(cl):
                 evidence.append(cl)
                 if len(evidence) >= 4:
                     break
@@ -131,15 +142,17 @@ def sanitize_generic_label(raw: Any) -> dict[str, Any]:
     kw_raw = src.get("keywords")
     keywords: list[str] = []
     if isinstance(kw_raw, list):
-        for k in kw_raw[:5]:
+        for k in kw_raw[:6]:
             if isinstance(k, str) and k.strip():
                 ck = redact_sensitive_text(k).strip().lower()[:32]
-                if ck and ck not in keywords:
+                if ck and ck not in _NOISE_KEYWORDS and ck not in keywords:
                     keywords.append(ck)
+                    if len(keywords) >= 5:
+                        break
     elif isinstance(kw_raw, str) and kw_raw.strip():
         for k in re.split(r"[,，、\s]+", kw_raw):
             ck = redact_sensitive_text(k).strip().lower()[:32]
-            if ck and ck not in keywords:
+            if ck and ck not in _NOISE_KEYWORDS and ck not in keywords:
                 keywords.append(ck)
                 if len(keywords) >= 5:
                     break

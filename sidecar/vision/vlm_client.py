@@ -99,6 +99,7 @@ CAPTURE_SYSTEM_PROMPT = (
     "NEVER start with filler like '畫面顯示使用者正在...' or '螢幕上可以看到...'—state the exact activity, target/topic, and key numbers/events directly. "
     "Do NOT invent details or guess unreadable tiny text; if the image is blank or unclear, state that objectively. "
     "NEVER transcribe passwords, API keys, bank balances, private chat/whispers, or personal identifiers. "
+    "IGNORE non-gameplay overlays: NEVER transcribe or mention UID, player/account ID, server/channel ID, version/beta watermarks, FPS/ping/latency counters, system clock, or routine keybind prompts. "
     "Return ONLY JSON matching the schema."
 )
 
@@ -115,6 +116,7 @@ PROACTIVE_SYSTEM_PROMPT_BASE = (
     "Output 2 to 4 concise lowercase keywords representing the core app/topic/task (e.g. ['wow','煙網蛛后','dungeon'] or ['youtube','gaming']). "
     "NEVER guess or mention how long the user has been viewing the screen (no 'for hours', 'a long time', etc.). "
     "NEVER transcribe passwords, API keys, bank details, or private messages/whispers. "
+    "IGNORE non-gameplay overlays: NEVER transcribe or mention UID, player/account ID, server/channel ID, version/beta watermarks, FPS/ping/latency counters, system clock, or routine keybind prompts. "
     "Return ONLY JSON matching the schema."
 )
 
