@@ -539,7 +539,6 @@ function buildPetMenu() {
         return [
           { label: '⏹️ 關閉', type: 'radio', checked: curMode === 'off', click: () => setMode('off') },
           { label: '🧠 主動畫面陪伴（低耗精準 · Gemini）', type: 'radio', checked: curMode === 'standard', click: () => setMode('standard') },
-          { label: '🎥 串流主動畫面陪伴（Qwen 即時直出）', type: 'radio', checked: curMode === 'live_stream', click: () => setMode('live_stream') },
         ];
       })(),
     },
@@ -1046,26 +1045,6 @@ ipcMain.handle('vision:local-react', (event, payload) => {
   return visionService.generateLocalScreenReaction(payload || {});
 });
 
-ipcMain.handle('vision:live-status', (event) => {
-  if (!assertTrustedIpcSender(event)) {
-    throw new Error('未授權的 IPC 呼叫來源');
-  }
-  if (!visionService || typeof visionService.getLiveStreamStatus !== 'function') {
-    return { ok: false, active: false, error: '視覺服務尚未初始化' };
-  }
-  return visionService.getLiveStreamStatus();
-});
-
-ipcMain.handle('vision:live-test-once', (event) => {
-  if (!assertTrustedIpcSender(event)) {
-    throw new Error('未授權的 IPC 呼叫來源');
-  }
-  if (!visionService || typeof visionService.testLiveStreamOnce !== 'function') {
-    return { ok: false, error: '視覺服務尚未初始化' };
-  }
-  return visionService.testLiveStreamOnce();
-});
-
 ipcMain.handle('vision:atlas-job-complete', (event, payload) => {
   if (!assertTrustedIpcSender(event)) {
     throw new Error('未授權的 IPC 呼叫來源');
@@ -1131,13 +1110,6 @@ async function runAtlasJobPoll() {
       visionService.setProactivePaused(Boolean(isIdle || isExpandedState)).catch(() => {});
     }
     if (
-      cfg.companionMode === 'live_stream' &&
-      typeof visionService.isLiveStreamActive === 'function' &&
-      !visionService.isLiveStreamActive() &&
-      typeof visionService.syncLiveStream === 'function'
-    ) {
-      await visionService.syncLiveStream(true).catch(() => {});
-    } else if (
       cfg.companionMode === 'standard' &&
       typeof visionService.isStreamWatcherActive === 'function' &&
       !visionService.isStreamWatcherActive() &&
@@ -1299,11 +1271,6 @@ app.whenReady().then(() => {
     saveConfig: (nextVisionConfig) => writeConfigFile({ visionConfig: nextVisionConfig }),
     getMainWindow: () => mainWindow,
     documentsDir: app.getPath('documents'),
-    onLiveStreamEvent: (evt) => {
-      if (mainWindow && !mainWindow.isDestroyed() && !isSetupMode) {
-        mainWindow.webContents.send('vision:live-stream-event', evt);
-      }
-    },
   });
   actionsService = DESKTOP_CONTROL_ENABLED
     ? createLocalActionsService({

@@ -2,9 +2,8 @@ from __future__ import annotations
 
 import json
 import re
-import threading
 import time
-from typing import Any, Iterator
+from typing import Any
 
 import httpx
 
@@ -317,115 +316,6 @@ class LocalVlmClient:
                 return self._parse_json_content(thinking_fallback), elapsed_ms
             raise RuntimeError("Ollama returned empty content")
         return self._parse_json_content(content), elapsed_ms
-
-    def stream_live_chat(
-        self,
-        *,
-        system_prompt: str,
-        user_text: str,
-        images_b64: list[str],
-        history_messages: list[dict[str, Any]] | None = None,
-        abort_event: threading.Event | None = None,
-        num_predict: int = 96,
-        num_ctx: int = 2048,
-        temperature: float = 0.55,
-        ollama_url_override: str | None = None,
-        model_override: str | None = None,
-    ) -> Iterator[str]:
-        """Stream raw text chunks from Ollama /api/chat (no JSON grammar lock = minimal TTFT)."""
-        base_url = (ollama_url_override or self.config.base_url).rstrip("/")
-        model_name = (model_override or self.config.model).strip()
-        url = f"{base_url}/api/chat"
-        use_legacy_prefill = (not self.config.think) and self._is_legacy_qwen3_model(model_name)
-
-        def build_payload(include_think_flag: bool) -> dict[str, Any]:
-            sys_text = ("/no_think\n" + system_prompt) if use_legacy_prefill else system_prompt
-            messages: list[dict[str, Any]] = [{"role": "system", "content": sys_text}]
-            if history_messages:
-                messages.extend(history_messages)
-            messages.append({"role": "user", "content": user_text, "images": list(images_b64)})
-            if use_legacy_prefill and include_think_flag:
-                messages.append({"role": "assistant", "content": "<think>\n\n</think>\n"})
-
-            body: dict[str, Any] = {
-                "model": model_name,
-                "stream": True,
-                "keep_alive": self.config.keep_alive,
-                "options": {
-                    "temperature": temperature,
-                    "num_predict": max(24, int(num_predict)),
-                    "num_ctx": max(1024, int(num_ctx)),
-                    "presence_penalty": 0.2,
-                },
-                "messages": messages,
-            }
-            if include_think_flag:
-                body["think"] = False
-            return body
-
-        def _iter_once(include_think_flag: bool) -> Iterator[tuple[int, str]]:
-            with self._client.stream("POST", url, json=build_payload(include_think_flag), timeout=18.0) as resp:
-                if resp.status_code == 400 and include_think_flag:
-                    err_txt = resp.read().decode("utf-8", errors="ignore")
-                    if "think" in err_txt.lower():
-                        yield (400, "__RETRY_NO_THINK__")
-                        return
-                    raise RuntimeError(f"Ollama 400: {err_txt[:160]}")
-                resp.raise_for_status()
-                in_think = False
-                carry = ""
-                for line in resp.iter_lines():
-                    if abort_event is not None and abort_event.is_set():
-                        return
-                    if not line:
-                        continue
-                    try:
-                        chunk = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    msg = chunk.get("message") or {}
-                    tok = str(msg.get("content") or "")
-                    if tok:
-                        # Strip accidental <think>...</think> blocks while streaming cleanly
-                        buf = carry + tok
-                        carry = ""
-                        while buf:
-                            if in_think:
-                                end_idx = buf.find("</think>")
-                                if end_idx == -1:
-                                    break
-                                buf = buf[end_idx + len("</think>") :]
-                                in_think = False
-                            else:
-                                start_idx = buf.find("<think>")
-                                if start_idx != -1:
-                                    if start_idx > 0:
-                                        yield (200, buf[:start_idx])
-                                    buf = buf[start_idx + len("<think>") :]
-                                    in_think = True
-                                elif "<" in buf and "<think>".startswith(buf[buf.rfind("<") :]):
-                                    cut = buf.rfind("<")
-                                    if cut > 0:
-                                        yield (200, buf[:cut])
-                                    carry = buf[cut:]
-                                    break
-                                else:
-                                    yield (200, buf)
-                                    break
-                    if chunk.get("done"):
-                        if carry and not in_think:
-                            yield (200, carry)
-                        return
-
-        retry_no_think = False
-        for status, text in _iter_once(True):
-            if status == 400 and text == "__RETRY_NO_THINK__":
-                retry_no_think = True
-                break
-            yield text
-        if retry_no_think:
-            for _status, text in _iter_once(False):
-                yield text
 
     def call_structured_vision(
         self,

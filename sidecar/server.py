@@ -34,7 +34,6 @@ from vision.game_atlas import (
     summarize_atlas_for_log,
 )
 from vision.game_samples import GameSampleStore
-from vision.live_stream_companion import LiveStreamCompanion
 from vision.privacy import evaluate_privacy
 from vision.stream_watcher import StreamConfigStore, StreamWatcher
 from vision.vlm_client import LocalVlmClient, get_default_vlm_prompts_dict, normalize_vlm_prompts
@@ -116,8 +115,6 @@ class VisionServiceContext:
         self._latest_wow_bridge: dict[str, Any] | None = None
         self._latest_wow_bridge_ts: float = 0.0
         self.stream_watcher = StreamWatcher(config_store=self.stream_config, ctx_getter=lambda: self)
-        self.live_companion = LiveStreamCompanion(ctx_getter=lambda: self)
-        self.live_companion.load_config()
 
     def update_wow_bridge(self, bridge: dict[str, Any] | None) -> None:
         if not bridge or not bridge.get("ok"):
@@ -593,7 +590,6 @@ class VisionServiceContext:
         }
 
     def close(self) -> None:
-        self.live_companion.stop()
         self.stream_watcher.stop()
         self.ocr_engine.close()
         self.capturer.close()
@@ -1211,48 +1207,9 @@ def make_handler(ctx: VisionServiceContext, server_ref: list[ThreadingHTTPServer
                     return
                 self._send_jpeg(raw)
                 return
-            if path_only == "/v1/vision/live/status":
-                self._send_json(200, ctx.live_companion.get_status())
-                return
-            if path_only == "/v1/vision/live/latest-frame":
-                raw = ctx.live_companion.get_latest_frame_jpeg()
-                if not raw:
-                    self._send_json(404, {"ok": False, "error": "No live stream frame yet"})
-                    return
-                self._send_jpeg(raw)
-                return
-            if path_only == "/v1/vision/live/events":
-                # Server-Sent Events (SSE) for real-time Qwen token streaming
-                import queue as _queue
-
-                self.send_response(200)
-                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-                self.send_header("Cache-Control", "no-cache, no-store")
-                self.send_header("Connection", "keep-alive")
-                self.send_header("Access-Control-Allow-Origin", "*")
-                self.end_headers()
-                sub_q = ctx.live_companion.subscribe()
-                try:
-                    self.wfile.write(b": connected\n\n")
-                    self.wfile.flush()
-                    while True:
-                        try:
-                            evt = sub_q.get(timeout=15.0)
-                            line = f"data: {json.dumps(evt, ensure_ascii=False)}\n\n".encode("utf-8")
-                            self.wfile.write(line)
-                            self.wfile.flush()
-                        except _queue.Empty:
-                            self.wfile.write(b": ping\n\n")
-                            self.wfile.flush()
-                except (BrokenPipeError, ConnectionResetError, OSError):
-                    return
-                finally:
-                    ctx.live_companion.unsubscribe(sub_q)
-                return
             if path_only in ("/health", "/v1/vision/status"):
                 status = ctx.vlm.check_status()
                 stream_st = ctx.stream_watcher.get_status()
-                live_st = ctx.live_companion.get_status()
                 status["captureBackend"] = ctx.capturer.backend_name
                 status["cropMode"] = ctx.settings.capture.crop_mode
                 status["wowSamplesCount"] = len(ctx.game_samples.list_wow_samples())
@@ -1263,7 +1220,6 @@ def make_handler(ctx: VisionServiceContext, server_ref: list[ThreadingHTTPServer
                 status["streamActive"] = stream_st["active"]
                 status["streamPipelineMode"] = stream_st["config"].get("pipeline_mode", "single_pass")
                 status["streamMode"] = stream_st["config"]["stage1_mode"]
-                status["liveStreamActive"] = live_st["active"]
                 status["ok"] = True
                 self._send_json(200, status)
                 return
@@ -1473,8 +1429,6 @@ def make_handler(ctx: VisionServiceContext, server_ref: list[ThreadingHTTPServer
                     self._send_json(200, {"ok": True, "config": saved_cfg, "status": ctx.stream_watcher.get_status()})
                 elif path_only == "/v1/vision/stream/sync":
                     active = bool(body.get("active", False))
-                    if active:
-                        ctx.live_companion.set_runtime_active(False)
                     overrides = {
                         k: body.get(k)
                         for k in (
@@ -1497,45 +1451,6 @@ def make_handler(ctx: VisionServiceContext, server_ref: list[ThreadingHTTPServer
                 elif path_only == "/v1/vision/stream/pause":
                     ctx.stream_watcher.set_paused(bool(body.get("paused", False)))
                     self._send_json(200, ctx.stream_watcher.get_status())
-                elif path_only == "/v1/vision/live/sync":
-                    active = bool(body.get("active", False))
-                    if active:
-                        ctx.stream_watcher.set_runtime_active(False)
-                    overrides = {
-                        k: body.get(k)
-                        for k in (
-                            "preset",
-                            "sensitivity",
-                            "min_react_gap_sec",
-                            "settle_sec",
-                            "max_stale_sec",
-                            "gemini_relay",
-                            "wow_only",
-                            "crop_mode",
-                            "privacy_keywords",
-                            "app_hints",
-                            "ollama_url",
-                            "model",
-                            "paused",
-                        )
-                        if k in body
-                    }
-                    st = ctx.live_companion.set_runtime_active(active, overrides)
-                    self._send_json(200, st)
-                elif path_only == "/v1/vision/live/config":
-                    saved_cfg = ctx.live_companion.save_config(body)
-                    if "runtime_active" in body:
-                        on = bool(body.get("runtime_active"))
-                        if on:
-                            ctx.stream_watcher.set_runtime_active(False)
-                        ctx.live_companion.set_runtime_active(on)
-                    self._send_json(200, {"ok": True, "config": saved_cfg, "status": ctx.live_companion.get_status()})
-                elif path_only == "/v1/vision/live/pause":
-                    st = ctx.live_companion.set_paused(bool(body.get("paused", False)))
-                    self._send_json(200, st)
-                elif path_only == "/v1/vision/live/test-once":
-                    res = ctx.live_companion.run_single_tick(force=True)
-                    self._send_json(200, res)
                 elif path_only == "/v1/vision/stream/poll":
                     st = ctx.stream_watcher.get_status()
                     ev = ctx.stream_watcher.pop_pending_event()
