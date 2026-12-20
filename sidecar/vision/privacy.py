@@ -66,6 +66,9 @@ _KNOWN_APP_NAMES: dict[str, str] = {
     "wowclassic.exe": "World of Warcraft Classic",
     "diablo iv.exe": "Diablo IV",
     "eldenring.exe": "Elden Ring",
+    "antigravity.exe": "Antigravity AI IDE",
+    "htgame.exe": "異環 (Neverness to Everness)",
+    "nteglobalgame.exe": "異環 (Neverness to Everness)",
     "code.exe": "VS Code",
     "cursor.exe": "Cursor",
     "chrome.exe": "Google Chrome",
@@ -119,6 +122,71 @@ _SENSITIVE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"(?i)(password|passwd|pwd|otp|驗證碼|密碼)\s*[:=：]\s*\S+"), r"\1: [REDACTED]"),
     (re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), "[REDACTED_EMAIL]"),
 ]
+
+# OS shell overlays / transient system popups that should NEVER trigger proactive vision or Gemini
+_IGNORED_SHELL_PROCESSES = frozenset({
+    "shellexperiencehost.exe",
+    "startmenuexperiencehost.exe",
+    "searchhost.exe",
+    "searchapp.exe",
+    "textinputhost.exe",
+    "lockapp.exe",
+    "dwm.exe",
+    "cortana.exe",
+    "widgets.exe",
+    "widgetservice.exe",
+})
+
+_IGNORED_EXPLORER_TITLES = (
+    "工作切換",
+    "task switching",
+    "系統盤溢位視窗",
+    "system tray overflow",
+    "程式管理員",
+    "program manager",
+    "快速設定",
+    "quick settings",
+    "通知中心",
+    "notification center",
+    "跳轉清單",
+    "jump list",
+    "工作列",
+    "taskbar",
+    "windows 輸入體驗",
+    "windows input experience",
+    "開始",
+)
+
+
+def evaluate_noise_window(
+    decision: PrivacyDecision,
+    *,
+    min_width: int = 420,
+    min_height: int = 280,
+) -> str | None:
+    """Return a short reason string if the foreground window is an OS overlay or tiny popup."""
+    proc = (decision.foreground_process or "").strip().lower()
+    title_low = (decision.foreground_title or "").strip().lower()
+
+    if proc in _IGNORED_SHELL_PROCESSES:
+        return f"os_shell:{proc}"
+    if proc == "explorer.exe" and title_low:
+        clean_t = title_low.rstrip("。.! ")
+        for kw in _IGNORED_EXPLORER_TITLES:
+            if kw == "開始":
+                if clean_t == "開始":
+                    return "os_shell:start_menu"
+            elif kw in title_low:
+                return f"os_shell:{kw}"
+    if not proc and not title_low:
+        return "empty_foreground"
+    if decision.foreground_rect is not None:
+        left, top, right, bottom = decision.foreground_rect
+        w = max(0, right - left)
+        h = max(0, bottom - top)
+        if w > 0 and h > 0 and (w < min_width or h < min_height):
+            return f"tiny_window:{w}x{h}"
+    return None
 
 
 def redact_sensitive_text(text: str) -> str:

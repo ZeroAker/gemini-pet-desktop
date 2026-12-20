@@ -269,9 +269,14 @@ const DEFAULT_VISION_CONFIG = Object.freeze({
   cropMode: 'active_window',
   reactionModel: 'balanced',
   allowCloudFallback: false,
+  companionMode: 'off', // 'off' | 'standard' | 'live_stream'
   proactiveEnabled: false,
   proactiveCooldownSec: 120,
   proactiveSensitivity: 'balanced',
+  liveStreamPreset: 'balanced', // 'eco' | 'balanced' | 'realtime'
+  liveStreamMinGapSec: 18,
+  liveStreamGeminiRelay: false,
+  liveStreamWowOnly: false,
   privacyKeywords: [
     '1password',
     'bitwarden',
@@ -392,6 +397,23 @@ function sanitizeVisionConfig(raw, documentsDir) {
   const reactionModel =
     rawReactionModel === 'fast' || rawReactionModel === 'local' ? rawReactionModel : 'balanced';
 
+  const rawCompanionMode = typeof src.companionMode === 'string' ? src.companionMode.trim().toLowerCase() : '';
+  let companionMode;
+  if (rawCompanionMode === 'off' || rawCompanionMode === 'standard' || rawCompanionMode === 'live_stream') {
+    companionMode = rawCompanionMode;
+  } else {
+    companionMode = src.proactiveEnabled ? 'standard' : 'off';
+  }
+  const proactiveEnabled = companionMode !== 'off';
+
+  const rawLsPreset = typeof src.liveStreamPreset === 'string' ? src.liveStreamPreset.trim().toLowerCase() : '';
+  const liveStreamPreset =
+    rawLsPreset === 'eco' || rawLsPreset === 'realtime' ? rawLsPreset : 'balanced';
+  const rawLsGap = Number(src.liveStreamMinGapSec);
+  const liveStreamMinGapSec = Number.isFinite(rawLsGap)
+    ? Math.max(8, Math.min(180, Math.round(rawLsGap)))
+    : DEFAULT_VISION_CONFIG.liveStreamMinGapSec;
+
   const appHintsFilePath = resolveAppHintsFilePath(src.appHintsFilePath, documentsDir);
   const appHints = sanitizeAppHints(src.appHints);
 
@@ -402,9 +424,14 @@ function sanitizeVisionConfig(raw, documentsDir) {
     cropMode,
     reactionModel,
     allowCloudFallback: Boolean(src.allowCloudFallback),
-    proactiveEnabled: Boolean(src.proactiveEnabled),
+    companionMode,
+    proactiveEnabled,
     proactiveCooldownSec,
     proactiveSensitivity,
+    liveStreamPreset,
+    liveStreamMinGapSec,
+    liveStreamGeminiRelay: Boolean(src.liveStreamGeminiRelay),
+    liveStreamWowOnly: Boolean(src.liveStreamWowOnly),
     privacyKeywords: privacyKeywords.length > 0 ? privacyKeywords : [...DEFAULT_VISION_CONFIG.privacyKeywords],
     appHintsFilePath,
     appHints,
@@ -689,7 +716,7 @@ async function describeWithLocalOllama(base64Jpeg, winInfo, userPrompt, config, 
   }
 }
 
-function createScreenVisionService({ getConfig, saveConfig, getMainWindow, documentsDir }) {
+function createScreenVisionService({ getConfig, saveConfig, getMainWindow, documentsDir, onLiveStreamEvent }) {
   let isInferring = false;
   let hintsCache = {
     filePath: '',
@@ -1084,9 +1111,19 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow, docum
 
   function updateVisionConfig(nextRaw) {
     const currentRaw = getConfig();
+    const incoming = nextRaw && typeof nextRaw === 'object' ? { ...nextRaw } : {};
+    // Keep companionMode and legacy proactiveEnabled strictly in sync
+    if (typeof incoming.companionMode === 'string') {
+      incoming.proactiveEnabled = incoming.companionMode !== 'off';
+    } else if (typeof incoming.proactiveEnabled === 'boolean') {
+      const prevMode = currentRaw && typeof currentRaw.companionMode === 'string' ? currentRaw.companionMode : 'standard';
+      incoming.companionMode = incoming.proactiveEnabled
+        ? (prevMode === 'live_stream' ? 'live_stream' : 'standard')
+        : 'off';
+    }
     const mergedRaw = {
       ...(currentRaw && typeof currentRaw === 'object' ? currentRaw : {}),
-      ...(nextRaw && typeof nextRaw === 'object' ? nextRaw : {}),
+      ...incoming,
     };
     const sanitized = sanitizeVisionConfig(mergedRaw, documentsDir);
     const targetPath = sanitized.appHintsFilePath;
@@ -1113,11 +1150,14 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow, docum
     const { appHints: _omittedHints, ...configToPersist } = sanitized;
     saveConfig(configToPersist);
 
-    if (sanitized.proactiveEnabled) {
-      // Pre-warm GPU Vision Sidecar and activate 2-Stage Stream Watcher in background
+    if (sanitized.companionMode === 'live_stream') {
+      syncStreamWatcher(false).catch(() => {});
+      syncLiveStream(true).catch(() => {});
+    } else if (sanitized.companionMode === 'standard') {
+      syncLiveStream(false).catch(() => {});
       syncStreamWatcher(true).catch(() => {});
     } else {
-      // Pause stream watcher and release sidecar resources when proactive vision is turned off
+      syncLiveStream(false).catch(() => {});
       syncStreamWatcher(false).catch(() => {});
       gpuSidecar.stop();
     }
@@ -1130,6 +1170,7 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow, docum
   }
 
   function stop() {
+    stopLiveSseListener();
     gpuSidecar.stop();
   }
 
@@ -1422,10 +1463,183 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow, docum
   }
 
   let streamWatcherActiveFlag = false;
+  let liveStreamActiveFlag = false;
+  let liveSseAbortController = null;
+  let liveSseReconnectTimer = null;
+  let lastPausedState = null;
+
+  function stopLiveSseListener() {
+    if (liveSseReconnectTimer) {
+      clearTimeout(liveSseReconnectTimer);
+      liveSseReconnectTimer = null;
+    }
+    if (liveSseAbortController) {
+      try {
+        liveSseAbortController.abort();
+      } catch {
+        // ignore
+      }
+      liveSseAbortController = null;
+    }
+  }
+
+  function startLiveSseListener() {
+    if (liveSseAbortController) return;
+    const baseUrl = gpuSidecar.getInfo().baseUrl || 'http://127.0.0.1:8766';
+    const controller = new AbortController();
+    liveSseAbortController = controller;
+
+    (async () => {
+      try {
+        const res = await fetch(`${baseUrl}/v1/vision/live/events`, {
+          method: 'GET',
+          headers: { Accept: 'text/event-stream' },
+          signal: controller.signal,
+        });
+        if (!res.ok || !res.body) {
+          throw new Error(`SSE HTTP ${res.status}`);
+        }
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder('utf-8');
+        let buf = '';
+        while (!controller.signal.aborted) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          let sepIdx;
+          while ((sepIdx = buf.indexOf('\n\n')) !== -1) {
+            const block = buf.slice(0, sepIdx);
+            buf = buf.slice(sepIdx + 2);
+            const lines = block.split('\n');
+            for (const line of lines) {
+              if (!line.startsWith('data:')) continue;
+              const rawJson = line.slice(5).trim();
+              if (!rawJson) continue;
+              try {
+                const evt = JSON.parse(rawJson);
+                if (typeof onLiveStreamEvent === 'function') {
+                  onLiveStreamEvent(evt);
+                }
+              } catch {
+                // ignore malformed SSE packet
+              }
+            }
+          }
+        }
+      } catch {
+        // reconnect if still active
+      } finally {
+        if (liveSseAbortController === controller) {
+          liveSseAbortController = null;
+        }
+        if (liveStreamActiveFlag && !controller.signal.aborted) {
+          liveSseReconnectTimer = setTimeout(() => {
+            liveSseReconnectTimer = null;
+            if (liveStreamActiveFlag) {
+              startLiveSseListener();
+            }
+          }, 1500);
+        }
+      }
+    })();
+  }
+
+  async function syncLiveStream(active) {
+    const config = getVisionConfig();
+    const shouldRun = Boolean(active && config.companionMode === 'live_stream');
+    if (!shouldRun) {
+      liveStreamActiveFlag = false;
+      stopLiveSseListener();
+      const healthy = await gpuSidecar.isHealthy(400);
+      if (healthy) {
+        await gpuSidecar.postJson('/v1/vision/live/sync', { active: false }, 2000).catch(() => {});
+      }
+      return { ok: true, active: false };
+    }
+    const res = await gpuSidecar.postJson(
+      '/v1/vision/live/sync',
+      {
+        active: true,
+        paused: Boolean(lastPausedState),
+        preset: config.liveStreamPreset,
+        sensitivity: config.proactiveSensitivity,
+        min_react_gap_sec: config.liveStreamMinGapSec,
+        gemini_relay: config.liveStreamGeminiRelay,
+        wow_only: config.liveStreamWowOnly,
+        crop_mode: config.cropMode,
+        privacy_keywords: config.privacyKeywords,
+        app_hints: config.appHints,
+        ollama_url: config.ollamaUrl,
+        model: config.model,
+      },
+      5000
+    );
+    liveStreamActiveFlag = Boolean(res && res.ok && res.active);
+    if (liveStreamActiveFlag) {
+      startLiveSseListener();
+    }
+    return res;
+  }
+
+  async function setProactivePaused(paused) {
+    const nextPaused = Boolean(paused);
+    if (lastPausedState === nextPaused) return;
+    lastPausedState = nextPaused;
+    const config = getVisionConfig();
+    const healthy = await gpuSidecar.isHealthy(350);
+    if (!healthy) return;
+    if (config.companionMode === 'live_stream') {
+      await gpuSidecar.postJson('/v1/vision/live/pause', { paused: nextPaused }, 1800).catch(() => {});
+    } else if (config.companionMode === 'standard') {
+      await gpuSidecar.postJson('/v1/vision/stream/pause', { paused: nextPaused }, 1800).catch(() => {});
+    }
+  }
+
+  async function getLiveStreamStatus() {
+    const healthy = await gpuSidecar.isHealthy(500);
+    if (!healthy) return { ok: false, active: false, error: 'GPU Vision Sidecar 尚未啟動' };
+    const baseUrl = gpuSidecar.getInfo().baseUrl || 'http://127.0.0.1:8766';
+    try {
+      const res = await fetch(`${baseUrl}/v1/vision/live/status`, { signal: AbortSignal.timeout(2000) });
+      return await res.json();
+    } catch (err) {
+      return { ok: false, active: false, error: err?.message || String(err) };
+    }
+  }
+
+  async function testLiveStreamOnce() {
+    const config = getVisionConfig();
+    const ready = await gpuSidecar.ensureRunning();
+    if (!ready.ok) return { ok: false, error: ready.error };
+    // Ensure SSE listener is attached so user immediately sees streamed chunks
+    await gpuSidecar.postJson(
+      '/v1/vision/live/sync',
+      {
+        active: config.companionMode === 'live_stream',
+        preset: config.liveStreamPreset,
+        sensitivity: config.proactiveSensitivity,
+        min_react_gap_sec: config.liveStreamMinGapSec,
+        gemini_relay: config.liveStreamGeminiRelay,
+        wow_only: config.liveStreamWowOnly,
+        crop_mode: config.cropMode,
+        privacy_keywords: config.privacyKeywords,
+        app_hints: config.appHints,
+        ollama_url: config.ollamaUrl,
+        model: config.model,
+      },
+      3000
+    ).catch(() => {});
+    startLiveSseListener();
+    return gpuSidecar.postJson('/v1/vision/live/test-once', {}, 15000);
+  }
+
+  function isLiveStreamActive() {
+    return liveStreamActiveFlag;
+  }
 
   async function syncStreamWatcher(active) {
     const config = getVisionConfig();
-    const shouldRun = Boolean(active && config.proactiveEnabled);
+    const shouldRun = Boolean(active && config.companionMode === 'standard');
     if (!shouldRun) {
       streamWatcherActiveFlag = false;
       const healthy = await gpuSidecar.isHealthy(400);
@@ -1440,7 +1654,9 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow, docum
       '/v1/vision/stream/sync',
       {
         active: true,
+        paused: Boolean(lastPausedState),
         sensitivity: config.proactiveSensitivity,
+        react_cooldown_sec: config.proactiveCooldownSec,
         max_width: dims.width,
         max_height: dims.height,
         crop_mode: config.cropMode,
@@ -1458,7 +1674,7 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow, docum
 
   async function pollStreamEvent(options = {}) {
     const config = getVisionConfig();
-    if (!config.proactiveEnabled) {
+    if (config.companionMode !== 'standard') {
       streamWatcherActiveFlag = false;
       return { ok: true, active: false, event: null };
     }
@@ -1493,9 +1709,11 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow, docum
       active: streamWatcherActiveFlag,
       event: {
         ok: true,
-        source: 'stream_2stage',
+        source: ev.source || 'stream_single_pass',
         should_react: Boolean(ev.should_react),
         bypass_cooldown: Boolean(ev.bypass_cooldown),
+        captured_at_ms: ev.captured_at_ms || 0,
+        frame_age_ms: ev.frame_age_ms || 0,
         scout_event: ev.scout_event || '',
         scout_reason: ev.scout_reason || '',
         sensitivity: config.proactiveSensitivity,
@@ -1668,10 +1886,12 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow, docum
     );
   }
 
-  // Ensure local vision-app-hints.json exists on startup & pre-warm GPU Vision Sidecar if enabled
+  // Ensure local vision-app-hints.json exists on startup & pre-warm whichever companion mode is active
   try {
     const startupCfg = getVisionConfig();
-    if (startupCfg.proactiveEnabled) {
+    if (startupCfg.companionMode === 'live_stream') {
+      syncLiveStream(true).catch(() => {});
+    } else if (startupCfg.companionMode === 'standard') {
       syncStreamWatcher(true).catch(() => {});
     }
   } catch {
@@ -1692,6 +1912,11 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow, docum
     evaluateProactiveScreen,
     generateLocalScreenReaction,
     syncStreamWatcher,
+    syncLiveStream,
+    setProactivePaused,
+    getLiveStreamStatus,
+    testLiveStreamOnce,
+    isLiveStreamActive,
     pollStreamEvent,
     isStreamWatcherActive,
     popAtlasJob,

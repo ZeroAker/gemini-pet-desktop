@@ -524,20 +524,24 @@ function buildPetMenu() {
       click: () => openSettingsWindow(),
     },
     {
-      label: '👁️ 主動畫面陪伴',
-      type: 'checkbox',
-      checked: Boolean(visionService && visionService.getVisionConfig().proactiveEnabled),
+      label: '👁️ 畫面陪伴模式',
       enabled: !isSetupMode && Boolean(visionService),
-      click: (menuItem) => {
-        if (!visionService) return;
-        const nextCfg = visionService.updateVisionConfig({
-          proactiveEnabled: Boolean(menuItem.checked),
-        });
-        if (mainWindow && !mainWindow.isDestroyed() && !isSetupMode) {
-          mainWindow.webContents.send('vision:config-updated', nextCfg);
-        }
-        updateTrayMenu();
-      },
+      submenu: (() => {
+        const curMode = (visionService && visionService.getVisionConfig().companionMode) || 'off';
+        const setMode = (nextMode) => {
+          if (!visionService) return;
+          const nextCfg = visionService.updateVisionConfig({ companionMode: nextMode });
+          if (mainWindow && !mainWindow.isDestroyed() && !isSetupMode) {
+            mainWindow.webContents.send('vision:config-updated', nextCfg);
+          }
+          updateTrayMenu();
+        };
+        return [
+          { label: '⏹️ 關閉', type: 'radio', checked: curMode === 'off', click: () => setMode('off') },
+          { label: '🧠 主動畫面陪伴（低耗精準 · Gemini）', type: 'radio', checked: curMode === 'standard', click: () => setMode('standard') },
+          { label: '🎥 串流主動畫面陪伴（Qwen 即時直出）', type: 'radio', checked: curMode === 'live_stream', click: () => setMode('live_stream') },
+        ];
+      })(),
     },
     {
       label: '👻 截圖／視覺隱身（免遮擋遊戲畫面）',
@@ -1042,6 +1046,26 @@ ipcMain.handle('vision:local-react', (event, payload) => {
   return visionService.generateLocalScreenReaction(payload || {});
 });
 
+ipcMain.handle('vision:live-status', (event) => {
+  if (!assertTrustedIpcSender(event)) {
+    throw new Error('未授權的 IPC 呼叫來源');
+  }
+  if (!visionService || typeof visionService.getLiveStreamStatus !== 'function') {
+    return { ok: false, active: false, error: '視覺服務尚未初始化' };
+  }
+  return visionService.getLiveStreamStatus();
+});
+
+ipcMain.handle('vision:live-test-once', (event) => {
+  if (!assertTrustedIpcSender(event)) {
+    throw new Error('未授權的 IPC 呼叫來源');
+  }
+  if (!visionService || typeof visionService.testLiveStreamOnce !== 'function') {
+    return { ok: false, error: '視覺服務尚未初始化' };
+  }
+  return visionService.testLiveStreamOnce();
+});
+
 ipcMain.handle('vision:atlas-job-complete', (event, payload) => {
   if (!assertTrustedIpcSender(event)) {
     throw new Error('未授權的 IPC 呼叫來源');
@@ -1095,10 +1119,26 @@ async function runAtlasJobPoll() {
 
   isAtlasJobPollRunning = true;
   try {
-    // Also self-heal StreamWatcher if proactiveEnabled is true but Sidecar restarted/stood by
+    // Self-heal whichever companion mode is active, and pause when user is idle >= 180s or chat drawer is open
     const cfg = visionService.getVisionConfig();
+    let isIdle = false;
+    try {
+      isIdle = powerMonitor.getSystemIdleTime() >= 180;
+    } catch {
+      isIdle = false;
+    }
+    if (typeof visionService.setProactivePaused === 'function') {
+      visionService.setProactivePaused(Boolean(isIdle || isExpandedState)).catch(() => {});
+    }
     if (
-      cfg.proactiveEnabled &&
+      cfg.companionMode === 'live_stream' &&
+      typeof visionService.isLiveStreamActive === 'function' &&
+      !visionService.isLiveStreamActive() &&
+      typeof visionService.syncLiveStream === 'function'
+    ) {
+      await visionService.syncLiveStream(true).catch(() => {});
+    } else if (
+      cfg.companionMode === 'standard' &&
       typeof visionService.isStreamWatcherActive === 'function' &&
       !visionService.isStreamWatcherActive() &&
       typeof visionService.syncStreamWatcher === 'function'
@@ -1120,10 +1160,10 @@ async function runStreamEventPoll() {
   if (isStreamPollRunning || isQuitting || isSetupMode || isExpandedState || !visionService) return;
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const cfg = visionService.getVisionConfig();
-  if (!cfg.proactiveEnabled) return;
+  if (cfg.companionMode !== 'standard') return;
 
   try {
-    if (powerMonitor.getSystemIdleTime() >= 300) return;
+    if (powerMonitor.getSystemIdleTime() >= 180) return;
   } catch {
     // ignore
   }
@@ -1145,7 +1185,7 @@ async function runStreamEventPoll() {
   } finally {
     isStreamPollRunning = false;
     // Immediately re-arm Long-Poll when stream watcher is active (<5ms delivery; no busy-loop when idle)
-    if (shouldRearmImmediately && !isQuitting && visionService && visionService.getVisionConfig().proactiveEnabled) {
+    if (shouldRearmImmediately && !isQuitting && visionService && visionService.getVisionConfig().companionMode === 'standard') {
       setTimeout(() => {
         runStreamEventPoll().catch(() => {});
       }, 80);
@@ -1158,7 +1198,7 @@ async function runProactiveWatchTick() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
 
   const cfg = visionService.getVisionConfig();
-  if (!cfg.proactiveEnabled) return;
+  if (cfg.companionMode !== 'standard') return;
 
   // Defer to 2-Stage Stream Watcher when active (prevents duplicate reactions)
   if (typeof visionService.isStreamWatcherActive === 'function' && visionService.isStreamWatcherActive()) {
@@ -1259,6 +1299,11 @@ app.whenReady().then(() => {
     saveConfig: (nextVisionConfig) => writeConfigFile({ visionConfig: nextVisionConfig }),
     getMainWindow: () => mainWindow,
     documentsDir: app.getPath('documents'),
+    onLiveStreamEvent: (evt) => {
+      if (mainWindow && !mainWindow.isDestroyed() && !isSetupMode) {
+        mainWindow.webContents.send('vision:live-stream-event', evt);
+      }
+    },
   });
   actionsService = DESKTOP_CONTROL_ENABLED
     ? createLocalActionsService({

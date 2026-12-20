@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
-from typing import Any
+from typing import Any, Iterator
 
 import httpx
 
@@ -260,6 +261,7 @@ class LocalVlmClient:
         schema: dict[str, Any],
         few_shot_messages: list[dict[str, Any]] | None = None,
         num_predict_override: int | None = None,
+        num_ctx_override: int | None = None,
         ollama_url_override: str | None = None,
         model_override: str | None = None,
     ) -> tuple[dict[str, Any], float]:
@@ -267,7 +269,7 @@ class LocalVlmClient:
         model_name = (model_override or self.config.model).strip()
         url = f"{base_url}/api/chat"
         use_legacy_prefill = (not self.config.think) and self._is_legacy_qwen3_model(model_name)
-        num_predict = max(320, num_predict_override or self.config.num_predict)
+        num_predict = max(64, int(num_predict_override or self.config.num_predict))
 
         def build_payload(include_think_flag: bool) -> dict[str, Any]:
             sys_text = ("/no_think\n" + system_prompt) if use_legacy_prefill else system_prompt
@@ -278,13 +280,21 @@ class LocalVlmClient:
             if use_legacy_prefill and include_think_flag:
                 messages.append({"role": "assistant", "content": "<think>\n\n</think>\n"})
 
-            num_ctx = 6144 if few_shot_messages else 4096
+            num_ctx = (
+                max(1024, int(num_ctx_override))
+                if num_ctx_override
+                else (4096 if few_shot_messages else 2048)
+            )
             body: dict[str, Any] = {
                 "model": model_name,
                 "stream": False,
                 "keep_alive": self.config.keep_alive,
                 "format": schema,
-                "options": {"temperature": 0.0, "num_predict": num_predict, "num_ctx": num_ctx},
+                "options": {
+                    "temperature": 0.0,
+                    "num_predict": num_predict,
+                    "num_ctx": num_ctx,
+                },
                 "messages": messages,
             }
             if include_think_flag:
@@ -307,6 +317,115 @@ class LocalVlmClient:
                 return self._parse_json_content(thinking_fallback), elapsed_ms
             raise RuntimeError("Ollama returned empty content")
         return self._parse_json_content(content), elapsed_ms
+
+    def stream_live_chat(
+        self,
+        *,
+        system_prompt: str,
+        user_text: str,
+        images_b64: list[str],
+        history_messages: list[dict[str, Any]] | None = None,
+        abort_event: threading.Event | None = None,
+        num_predict: int = 96,
+        num_ctx: int = 2048,
+        temperature: float = 0.55,
+        ollama_url_override: str | None = None,
+        model_override: str | None = None,
+    ) -> Iterator[str]:
+        """Stream raw text chunks from Ollama /api/chat (no JSON grammar lock = minimal TTFT)."""
+        base_url = (ollama_url_override or self.config.base_url).rstrip("/")
+        model_name = (model_override or self.config.model).strip()
+        url = f"{base_url}/api/chat"
+        use_legacy_prefill = (not self.config.think) and self._is_legacy_qwen3_model(model_name)
+
+        def build_payload(include_think_flag: bool) -> dict[str, Any]:
+            sys_text = ("/no_think\n" + system_prompt) if use_legacy_prefill else system_prompt
+            messages: list[dict[str, Any]] = [{"role": "system", "content": sys_text}]
+            if history_messages:
+                messages.extend(history_messages)
+            messages.append({"role": "user", "content": user_text, "images": list(images_b64)})
+            if use_legacy_prefill and include_think_flag:
+                messages.append({"role": "assistant", "content": "<think>\n\n</think>\n"})
+
+            body: dict[str, Any] = {
+                "model": model_name,
+                "stream": True,
+                "keep_alive": self.config.keep_alive,
+                "options": {
+                    "temperature": temperature,
+                    "num_predict": max(24, int(num_predict)),
+                    "num_ctx": max(1024, int(num_ctx)),
+                    "presence_penalty": 0.2,
+                },
+                "messages": messages,
+            }
+            if include_think_flag:
+                body["think"] = False
+            return body
+
+        def _iter_once(include_think_flag: bool) -> Iterator[tuple[int, str]]:
+            with self._client.stream("POST", url, json=build_payload(include_think_flag), timeout=18.0) as resp:
+                if resp.status_code == 400 and include_think_flag:
+                    err_txt = resp.read().decode("utf-8", errors="ignore")
+                    if "think" in err_txt.lower():
+                        yield (400, "__RETRY_NO_THINK__")
+                        return
+                    raise RuntimeError(f"Ollama 400: {err_txt[:160]}")
+                resp.raise_for_status()
+                in_think = False
+                carry = ""
+                for line in resp.iter_lines():
+                    if abort_event is not None and abort_event.is_set():
+                        return
+                    if not line:
+                        continue
+                    try:
+                        chunk = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    msg = chunk.get("message") or {}
+                    tok = str(msg.get("content") or "")
+                    if tok:
+                        # Strip accidental <think>...</think> blocks while streaming cleanly
+                        buf = carry + tok
+                        carry = ""
+                        while buf:
+                            if in_think:
+                                end_idx = buf.find("</think>")
+                                if end_idx == -1:
+                                    break
+                                buf = buf[end_idx + len("</think>") :]
+                                in_think = False
+                            else:
+                                start_idx = buf.find("<think>")
+                                if start_idx != -1:
+                                    if start_idx > 0:
+                                        yield (200, buf[:start_idx])
+                                    buf = buf[start_idx + len("<think>") :]
+                                    in_think = True
+                                elif "<" in buf and "<think>".startswith(buf[buf.rfind("<") :]):
+                                    cut = buf.rfind("<")
+                                    if cut > 0:
+                                        yield (200, buf[:cut])
+                                    carry = buf[cut:]
+                                    break
+                                else:
+                                    yield (200, buf)
+                                    break
+                    if chunk.get("done"):
+                        if carry and not in_think:
+                            yield (200, carry)
+                        return
+
+        retry_no_think = False
+        for status, text in _iter_once(True):
+            if status == 400 and text == "__RETRY_NO_THINK__":
+                retry_no_think = True
+                break
+            yield text
+        if retry_no_think:
+            for _status, text in _iter_once(False):
+                yield text
 
     def call_structured_vision(
         self,
@@ -445,6 +564,7 @@ class LocalVlmClient:
         vlm_prompts: dict[str, Any] | None = None,
         ollama_url: str | None = None,
         model: str | None = None,
+        fast_mode: bool = False,
     ) -> tuple[dict[str, Any], float]:
         prompts = normalize_vlm_prompts(vlm_prompts)
         sens_rules = prompts["sensitivity_rules"]
@@ -454,12 +574,20 @@ class LocalVlmClient:
             system_prompt = f"{system_prompt}\nAPP-SPECIFIC FOCUS RULE: {focus_prompt.strip()}"
         if atlas_prompt_block.strip():
             system_prompt = f"{system_prompt}\n{atlas_prompt_block.strip()}"
-        few_shot_msgs = self._build_generic_few_shot_messages(few_shot_samples, app_identity or app_title, proactive=True)
+        few_shot_msgs = (
+            []
+            if fast_mode
+            else self._build_generic_few_shot_messages(few_shot_samples, app_identity or app_title, proactive=True)
+        )
         user_text = (
             f"Identified App/Game: {app_identity or app_title or 'Unknown'}. "
             + (f"Process: {process_name}. " if process_name else "")
             + f"Follow the {sens_key.upper()} reaction policy strictly."
-            + (f" {prompts['proactive_user_suffix']}" if prompts["proactive_user_suffix"] else "")
+            + (
+                " Return compact JSON: 2-3 short visible_evidence items, summary under 90 chars."
+                if fast_mode
+                else (f" {prompts['proactive_user_suffix']}" if prompts["proactive_user_suffix"] else "")
+            )
         )
         parsed, ms = self._call_ollama(
             system_prompt=system_prompt,
@@ -467,6 +595,8 @@ class LocalVlmClient:
             img_b64=img_b64,
             schema=PROACTIVE_SCHEMA,
             few_shot_messages=few_shot_msgs or None,
+            num_predict_override=200 if fast_mode else None,
+            num_ctx_override=2048 if fast_mode else None,
             ollama_url_override=ollama_url,
             model_override=model,
         )

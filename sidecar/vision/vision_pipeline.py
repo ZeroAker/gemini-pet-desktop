@@ -47,6 +47,7 @@ def run_wow_analysis_pipeline(
     instant_event_type: str = "",
     instant_reason: str = "",
     harvest_stage_b: bool = False,
+    fast_proactive: bool = False,
 ) -> dict[str, Any]:
     """Unified WoW vision pipeline shared by /capture, /proactive-check, and StreamWatcher Stage-2."""
     ver_rois = (wow_profile.get("rois") or {}).get(wow_version) or {}
@@ -75,20 +76,22 @@ def run_wow_analysis_pipeline(
 
         if not is_bridge_instant:
             if ver_rois:
-                max_w_cap = 1280 if (wow_bridge_info or not proactive) else 1152
-                max_h_cap = 720 if (wow_bridge_info or not proactive) else 648
+                max_w_cap = 960 if fast_proactive else (1280 if (wow_bridge_info or not proactive) else 1152)
+                max_h_cap = 540 if fast_proactive else (720 if (wow_bridge_info or not proactive) else 648)
                 vlm_img_b64, vlm_w, vlm_h, wow_roi_slots = build_wow_composite_image(
                     raw_bgr,
                     ver_rois,
                     overview_max_width=min(max_w_cap, vlm_w),
                     overview_max_height=min(max_h_cap, vlm_h),
-                    jpeg_quality=max(88, ctx.settings.capture.jpeg_quality),
+                    jpeg_quality=80 if fast_proactive else max(88, ctx.settings.capture.jpeg_quality),
                     use_hud_strip=bool(wow_profile.get("use_hud_strip", True)),
                     party_info=wow_party_info,
                 )
             elif wow_bridge_info:
-                # Re-encode crisp 720p overview for Dual-Track VLM even when no DPS/ALERT ROIs are calibrated
-                scale_w = min(1.0, 1280 / max(1, raw_bgr.shape[1]), 720 / max(1, raw_bgr.shape[0]))
+                # Re-encode crisp overview for Dual-Track VLM even when no DPS/ALERT ROIs are calibrated
+                ov_cap_w = 960 if fast_proactive else 1280
+                ov_cap_h = 540 if fast_proactive else 720
+                scale_w = min(1.0, ov_cap_w / max(1, raw_bgr.shape[1]), ov_cap_h / max(1, raw_bgr.shape[0]))
                 ov_img = (
                     cv2.resize(
                         raw_bgr,
@@ -102,7 +105,7 @@ def run_wow_analysis_pipeline(
                     else raw_bgr
                 )
                 ok_ov, ov_buf = cv2.imencode(
-                    ".jpg", ov_img, [int(cv2.IMWRITE_JPEG_QUALITY), max(88, ctx.settings.capture.jpeg_quality)]
+                    ".jpg", ov_img, [int(cv2.IMWRITE_JPEG_QUALITY), 80 if fast_proactive else max(88, ctx.settings.capture.jpeg_quality)]
                 )
                 if ok_ov:
                     vlm_img_b64 = base64.b64encode(ov_buf.tobytes()).decode("ascii")
@@ -153,7 +156,7 @@ def run_wow_analysis_pipeline(
 
     few_shots = (
         []
-        if wow_bridge_info
+        if (wow_bridge_info or fast_proactive)
         else (
             ctx.game_samples.select_wow_few_shot(wow_version, int(wow_profile.get("max_few_shot", 2)))
             if wow_profile.get("use_few_shot", True)
@@ -238,6 +241,7 @@ def run_generic_analysis_pipeline(
     model: str | None = None,
     atlas_profile: dict[str, Any] | None = None,
     harvest_stage_b: bool = False,
+    fast_proactive: bool = False,
 ) -> dict[str, Any]:
     """Unified generic game/app vision pipeline (GameAtlas + Dynamic Few-Shot + Local VLM)."""
     frame_id = ctx.store_cached_frame(
@@ -269,9 +273,13 @@ def run_generic_analysis_pipeline(
 
     game_id = str(atlas_res.get("game_id") or "") if atlas_res else (str(atlas_profile["id"]) if atlas_profile else "")
     dyn_few_shots = (
-        ctx.game_samples.select_dynamic_few_shot(game_id, raw_bgr)
-        if (game_id and raw_bgr is not None)
-        else []
+        []
+        if fast_proactive
+        else (
+            ctx.game_samples.select_dynamic_few_shot(game_id, raw_bgr)
+            if (game_id and raw_bgr is not None)
+            else []
+        )
     )
     atlas_prompt = str(atlas_res.get("prompt_block") or "") if atlas_res else ""
 
@@ -289,6 +297,7 @@ def run_generic_analysis_pipeline(
             vlm_prompts=vlm_prompts,
             ollama_url=ollama_url,
             model=model,
+            fast_mode=fast_proactive,
         )
     else:
         parsed, vlm_ms = ctx.vlm.analyze_capture(

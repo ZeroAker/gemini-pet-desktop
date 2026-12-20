@@ -136,50 +136,127 @@ DEBUG_HTML = """<!DOCTYPE html>
     <div class="list" id="logList"><div class="empty">尚無觀察紀錄，等桌寵主動掃描一次或點擊「測試睇畫面」就會出現。</div></div>
   </div>
 
-  <!-- TAB 1.5: STREAM WATCHER (PLAN A) -->
+  <!-- TAB 1.5: STREAM WATCHER & LIVE STREAM COMPANION -->
   <div class="tab-pane" id="tab-stream">
+    <div class="panel" style="margin-bottom:14px;border-color:rgba(124,240,180,0.32);background:rgba(18,32,28,0.45);">
+      <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+        <div class="row" style="margin:0;">
+          <strong style="font-size:15px;">🎥 串流主動畫面陪伴（Qwen 即時串流直出）</strong>
+          <span class="badge b-skipped_static" id="liveStreamBadge">待機</span>
+        </div>
+        <div class="row" style="margin:0;">
+          <button type="button" class="primary" id="toggleLiveStreamBtn">▶️ 啟動串流陪伴</button>
+          <button type="button" id="testLiveStreamOnceBtn">⚡ 試串流一次反應</button>
+        </div>
+      </div>
+      <div class="grid-2" style="gap:12px;">
+        <div>
+          <div class="field-row">
+            <div class="field">
+              <label for="lsPresetSel">串流頻率與畫質檔位</label>
+              <select id="lsPresetSel">
+                <option value="eco">🌿 省電（3.0s · 單張 640×360）</option>
+                <option value="balanced" selected>⚖️ 均衡（2.0s · 3幀時序條 · 推薦）</option>
+                <option value="realtime">⚡ 即時（1.2s · 2幀時序條）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="lsSensSel">靈敏度</label>
+              <select id="lsSensSel">
+                <option value="quiet">🤫 安靜</option>
+                <option value="balanced" selected>🙂 均衡</option>
+                <option value="chatty">💬 健談</option>
+              </select>
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label for="lsGapInput">最短反應間隔（秒，8–180）</label>
+              <input type="number" id="lsGapInput" min="8" max="180" step="2" value="18" />
+            </div>
+            <div class="field">
+              <label for="lsSettleInput">切視窗穩定等待（秒）</label>
+              <input type="number" id="lsSettleInput" min="0.4" max="5" step="0.2" value="1.5" />
+            </div>
+          </div>
+          <div class="field-row">
+            <label style="display:flex;align-items:center;gap:5px;"><input type="checkbox" id="lsGeminiRelayChk" /> ✨ 遇重點交由 Gemini 潤飾</label>
+            <label style="display:flex;align-items:center;gap:5px;"><input type="checkbox" id="lsWowOnlyChk" /> 只喺 WoW 前景運行</label>
+          </div>
+          <div class="row" style="margin-top:6px;">
+            <button type="button" id="saveLiveCfgBtn">💾 儲存串流陪伴設定</button>
+            <span class="meta" id="liveStreamMsg"></span>
+          </div>
+          <div class="wow-chips" id="liveMetricChips" style="margin-top:8px;"></div>
+          <div class="ev" id="liveOutputFeed" style="margin-top:8px;min-height:48px;font-size:13px;">尚未開始串流反應。</div>
+        </div>
+        <div>
+          <div class="meta" style="margin-bottom:6px;">📡 最新送入 Qwen 串流嘅畫面（時序膠捲 / 單幀）：</div>
+          <img id="livePreviewImg" alt="Live stream preview" style="width:100%;max-height:220px;border-radius:10px;border:1px solid rgba(255,255,255,0.14);background:#070910;object-fit:contain;" />
+          <div id="liveEventsList" style="margin-top:8px;max-height:140px;overflow-y:auto;display:flex;flex-direction:column;gap:4px;"></div>
+        </div>
+      </div>
+    </div>
+
     <div class="grid-2">
       <div class="panel">
-        <h3>📡 兩段式串流設定（共用 qwen3.5:9b）</h3>
+        <h3>📡 標準主動陪伴引擎設定（低耗精準 · Gemini 反應）</h3>
         <div class="meta" id="streamCfgPath" style="margin-bottom:10px;word-break:break-all;"></div>
-        <div class="field"><label><input type="checkbox" id="stEnabledChk" checked /> 啟用 2-Stage 串流監測（取代舊式定時盲截）</label></div>
+        <div class="field"><label><input type="checkbox" id="stEnabledChk" checked /> 啟用標準主動監測（已整合 OS 雜訊過濾＋切視窗防抖＋新鮮度保護）</label></div>
         <div class="field">
-          <label>Stage 1 快篩畫面模式（隨時一鍵切換）</label>
+          <label for="stPipelineModeSel">分析模式（低耗 vs 舊版兩段式）</label>
+          <select id="stPipelineModeSel">
+            <option value="single_pass" selected>⚡ 單次極速直讀（推薦：資源減半、反應快 2–3 倍）</option>
+            <option value="two_stage">🎞️ 兩段式（Stage 1 快篩 → Stage 2 精讀）</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>兩段式 Stage 1 快篩畫面模式</label>
           <div style="display:flex;gap:8px;margin-top:4px;flex-wrap:wrap;">
-            <button type="button" class="slot-btn" id="stModeSingleBtn" style="border-color:#74b9ff;">🖼️ 單張低清 (480×270 · 最快)</button>
+            <button type="button" class="slot-btn" id="stModeSingleBtn" style="border-color:#74b9ff;">🖼️ 單張低清 (640×360 · 最快)</button>
             <button type="button" class="slot-btn" id="stModeStripBtn" style="border-color:#50e678;">🎞️ 3 幀動態條 (T-6s/T-3s/NOW)</button>
           </div>
         </div>
         <div class="field-row">
           <div class="field">
-            <label for="stIntervalInput">快篩頻率（秒，預設 3）</label>
-            <input type="number" id="stIntervalInput" min="1.5" max="15" step="0.5" value="3" />
+            <label for="stIntervalInput">掃描頻率（秒，預設 4）</label>
+            <input type="number" id="stIntervalInput" min="1.5" max="30" step="0.5" value="4" />
           </div>
           <div class="field">
             <label for="stCooldownInput">命中後反應冷卻（秒）</label>
-            <input type="number" id="stCooldownInput" min="15" max="600" step="5" value="60" />
+            <input type="number" id="stCooldownInput" min="15" max="600" step="5" value="120" />
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="stSettleInput">切視窗穩定等待（秒）</label>
+            <input type="number" id="stSettleInput" min="0.4" max="5" step="0.2" value="1.8" />
+          </div>
+          <div class="field">
+            <label for="stMaxStaleInput">畫面過期上限（秒）</label>
+            <input type="number" id="stMaxStaleInput" min="4" max="30" step="1" value="12" />
           </div>
         </div>
         <div class="field-row">
           <div class="field">
             <label for="stGlobalDiffInput">全畫面變動門檻 (Diff)</label>
-            <input type="number" id="stGlobalDiffInput" min="0.3" max="20" step="0.2" value="1.6" />
+            <input type="number" id="stGlobalDiffInput" min="0.3" max="20" step="0.2" value="2.2" />
           </div>
           <div class="field">
             <label for="stRoiDiffInput">WoW ROI 局部變動門檻</label>
-            <input type="number" id="stRoiDiffInput" min="0.5" max="25" step="0.2" value="2.4" />
+            <input type="number" id="stRoiDiffInput" min="0.5" max="25" step="0.2" value="2.6" />
           </div>
         </div>
         <div class="field">
-          <label for="stHiresSourceSel">Stage 2 高清精讀畫面來源</label>
+          <label for="stHiresSourceSel">Stage 2 精讀畫面來源（僅兩段式）</label>
           <select id="stHiresSourceSel">
-            <option value="trigger_frame">⚡ 觸發當下 RAM 4K 原幀（零錯過瞬閃彈窗 · 推薦）</option>
-            <option value="fresh_capture">📸 觸發後即時重新擷取最新 4K 畫面</option>
+            <option value="trigger_frame">⚡ 觸發當下 RAM 原幀（零錯過瞬閃彈窗 · 推薦）</option>
+            <option value="fresh_capture">📸 觸發後即時重新擷取最新畫面</option>
           </select>
         </div>
-        <div class="field"><label><input type="checkbox" id="stWowOnlyChk" /> 只喺魔獸世界前景時執行串流快篩 (WoW Only)</label></div>
+        <div class="field"><label><input type="checkbox" id="stWowOnlyChk" /> 只喺魔獸世界前景時執行監測 (WoW Only)</label></div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
-          <button class="primary" id="saveStreamCfgBtn" type="button">💾 儲存串流設定</button>
+          <button class="primary" id="saveStreamCfgBtn" type="button">💾 儲存監測設定</button>
           <button id="toggleStreamRunBtn" type="button">▶️ 啟動／暫停背景監測</button>
         </div>
         <div class="status-toast" id="streamStatusMsg"></div>
@@ -187,16 +264,16 @@ DEBUG_HTML = """<!DOCTYPE html>
 
       <div class="panel">
         <div class="row" style="justify-content:space-between;margin-bottom:10px;">
-          <strong style="font-size:14px;">💓 即時心跳與 Stage 1 快篩預覽</strong>
+          <strong style="font-size:14px;">💓 即時心跳與最新分析畫面預覽</strong>
           <div class="row" style="margin:0;">
-            <button id="testScoutOnceBtn" type="button">⚡ 立即試跑一次 Stage 1</button>
-            <button id="testFullCascadeBtn" type="button">🔥 強制跑完整 Stage 1 → 4K Stage 2</button>
+            <button id="testScoutOnceBtn" type="button">⚡ 立即試跑一次</button>
+            <button id="testFullCascadeBtn" type="button">🔥 強制跑兩段式精讀</button>
           </div>
         </div>
         <div class="wow-chips" id="streamMetricChips" style="margin-bottom:10px;"></div>
-        <div class="ev" id="streamLastScoutBox">尚未執行 Stage 1 快篩。</div>
+        <div class="ev" id="streamLastScoutBox">尚未執行分析。</div>
         <div style="margin-top:10px;">
-          <div class="meta" style="margin-bottom:6px;">🎞️ 最新一次送入 Stage 1 守門員嘅畫面（切換「單張低清 / 3 幀動態條」可即時睇到差異）：</div>
+          <div class="meta" style="margin-bottom:6px;">🎞️ 最新一次送入 VLM 嘅畫面：</div>
           <img id="streamScoutPreviewImg" alt="Last Stage-1 scout preview" style="width:100%;max-width:760px;border-radius:10px;border:1px solid rgba(255,255,255,0.14);background:#070910;min-height:120px;object-fit:contain;" />
         </div>
       </div>
@@ -882,7 +959,111 @@ DEBUG_HTML = """<!DOCTYPE html>
       document.getElementById('stModeStripBtn').classList.toggle('active', selectedStage1Mode === 'strip_3frame');
     }
 
+    let liveStreamState = null;
+    let liveEventSource = null;
+    function ensureLiveSseConnected() {
+      if (liveEventSource || typeof EventSource === 'undefined') return;
+      try {
+        liveEventSource = new EventSource('/v1/vision/live/events');
+        liveEventSource.onmessage = (ev) => {
+          try {
+            const msg = JSON.parse(ev.data);
+            const feed = document.getElementById('liveOutputFeed');
+            if (!feed || !msg) return;
+            if (msg.phase === 'start') {
+              feed.textContent = `⏳ [${msg.emotion || 'caring'}] 生成中...`;
+            } else if (msg.phase === 'delta') {
+              feed.textContent = `🟢 [${msg.emotion || 'caring'}] ${msg.text || ''}`;
+            } else if (msg.phase === 'done') {
+              feed.textContent = `✅ [${msg.emotion || 'caring'}] ${msg.text || ''}  (TTFT ${msg.ttft_ms || 0}ms / 總 ${msg.elapsed_ms || 0}ms)`;
+              const img = document.getElementById('livePreviewImg');
+              if (img) img.src = '/v1/vision/live/latest-frame?t=' + Date.now();
+            } else if (msg.phase === 'cancel') {
+              feed.textContent = `⚪ 已中止串流（${msg.reason || 'cancelled'}）`;
+            }
+          } catch (_) {}
+        };
+        liveEventSource.onerror = () => {
+          if (liveEventSource) { liveEventSource.close(); liveEventSource = null; }
+        };
+      } catch (_) {}
+    }
+
+    async function loadLiveStreamStatus(syncInputs) {
+      try {
+        const res = await fetch('/v1/vision/live/status');
+        const st = await res.json();
+        liveStreamState = st;
+        const cfg = st.config || {};
+        const stats = st.stats || {};
+        if (syncInputs) {
+          document.getElementById('lsPresetSel').value = cfg.preset || 'balanced';
+          document.getElementById('lsSensSel').value = cfg.sensitivity || 'balanced';
+          document.getElementById('lsGapInput').value = String(cfg.min_react_gap_sec ?? 18);
+          document.getElementById('lsSettleInput').value = String(cfg.settle_sec ?? 1.5);
+          document.getElementById('lsGeminiRelayChk').checked = Boolean(cfg.gemini_relay);
+          document.getElementById('lsWowOnlyChk').checked = Boolean(cfg.wow_only);
+        }
+        const badge = document.getElementById('liveStreamBadge');
+        badge.className = 'badge ' + (st.active ? (st.paused ? 'b-quiet' : 'b-ok') : 'b-skipped_static');
+        badge.textContent = st.active ? (st.paused ? '暫停中' : '串流運行中') : '待機';
+        document.getElementById('toggleLiveStreamBtn').textContent = st.active ? '⏸️ 停止串流陪伴' : '▶️ 啟動串流陪伴';
+        document.getElementById('liveMetricChips').innerHTML = `
+          <span class="wchip zone">檔位: ${esc(cfg.preset || 'balanced')} (${st.preset_spec?.interval_sec ?? 2}s)</span>
+          <span class="wchip">VLM: ${stats.vlm_calls || 0} 次 (PASS ${stats.pass_count || 0} / 反應 ${stats.react_count || 0})</span>
+          <span class="wchip">TTFT: ${stats.last_ttft_ms || 0}ms / 總 ${stats.last_total_ms || 0}ms</span>
+          <span class="wchip">略過: 靜止 ${stats.skipped_static || 0} / 雜訊 ${stats.skipped_noise || 0} / 穩窗 ${stats.skipped_settling || 0} / 間隔 ${stats.skipped_gap || 0} / 重複 ${stats.skipped_repeat || 0}</span>
+          <span class="wchip">中止: ${stats.aborted_count || 0} ｜ 有效速率: ${stats.last_effective_fps || 0} call/s</span>
+        `;
+        if (stats.vlm_calls > 0 || st.active) {
+          document.getElementById('livePreviewImg').src = '/v1/vision/live/latest-frame?t=' + Date.now();
+        }
+        const evList = document.getElementById('liveEventsList');
+        const recents = st.recent_events || [];
+        if (recents.length) {
+          evList.innerHTML = recents.map(e => `<div class="meta" style="padding:4px 6px;border-radius:6px;background:rgba(255,255,255,0.04);">[${esc(e.ts)}] <strong>${esc(e.verdict)}</strong> ${e.ttft_ms ? `(${e.ttft_ms}/${e.total_ms}ms) ` : ''}${esc(e.text || '')}</div>`).join('');
+        }
+        ensureLiveSseConnected();
+      } catch (e) {}
+    }
+
+    async function saveLiveConfig(extraFields) {
+      const payload = {
+        preset: document.getElementById('lsPresetSel').value,
+        sensitivity: document.getElementById('lsSensSel').value,
+        min_react_gap_sec: parseInt(document.getElementById('lsGapInput').value, 10) || 18,
+        settle_sec: parseFloat(document.getElementById('lsSettleInput').value) || 1.5,
+        gemini_relay: document.getElementById('lsGeminiRelayChk').checked,
+        wow_only: document.getElementById('lsWowOnlyChk').checked,
+        ...(extraFields || {})
+      };
+      const res = await fetch('/v1/vision/live/config', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      const msg = document.getElementById('liveStreamMsg');
+      msg.textContent = data.ok ? '✅ 已更新' : ('⚠️ ' + (data.error || 'failed'));
+      loadLiveStreamStatus(true);
+    }
+
+    document.getElementById('saveLiveCfgBtn').onclick = () => saveLiveConfig();
+    document.getElementById('toggleLiveStreamBtn').onclick = () => {
+      const nextActive = !(liveStreamState && liveStreamState.active);
+      saveLiveConfig({ runtime_active: nextActive });
+    };
+    document.getElementById('testLiveStreamOnceBtn').onclick = async () => {
+      const msg = document.getElementById('liveStreamMsg');
+      msg.textContent = '⚡ 串流中...';
+      ensureLiveSseConnected();
+      const res = await fetch('/v1/vision/live/test-once', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const data = await res.json();
+      msg.textContent = data.ok ? `✅ ${data.stage}` : ('⚠️ ' + (data.error || 'failed'));
+      loadLiveStreamStatus(false);
+    };
+
     async function loadStreamStatus(syncInputs) {
+      loadLiveStreamStatus(syncInputs);
       try {
         const res = await fetch('/v1/vision/stream/status');
         const st = await res.json();
@@ -892,12 +1073,15 @@ DEBUG_HTML = """<!DOCTYPE html>
         document.getElementById('streamCfgPath').textContent = '📄 ' + (st.config_path || '');
         if (syncInputs) {
           document.getElementById('stEnabledChk').checked = Boolean(cfg.enabled);
-          selectedStage1Mode = cfg.stage1_mode === 'single_lowres' ? 'single_lowres' : 'strip_3frame';
+          document.getElementById('stPipelineModeSel').value = cfg.pipeline_mode || 'single_pass';
+          selectedStage1Mode = cfg.stage1_mode === 'strip_3frame' ? 'strip_3frame' : 'single_lowres';
           renderStage1ModeButtons();
-          document.getElementById('stIntervalInput').value = String(cfg.interval_sec ?? 3);
-          document.getElementById('stCooldownInput').value = String(cfg.react_cooldown_sec ?? 60);
-          document.getElementById('stGlobalDiffInput').value = String(cfg.diff_threshold ?? 1.6);
-          document.getElementById('stRoiDiffInput').value = String(cfg.roi_diff_threshold ?? 2.4);
+          document.getElementById('stIntervalInput').value = String(cfg.interval_sec ?? 4);
+          document.getElementById('stCooldownInput').value = String(cfg.react_cooldown_sec ?? 120);
+          document.getElementById('stSettleInput').value = String(cfg.settle_sec ?? 1.8);
+          document.getElementById('stMaxStaleInput').value = String(cfg.max_stale_sec ?? 12);
+          document.getElementById('stGlobalDiffInput').value = String(cfg.diff_threshold ?? 2.2);
+          document.getElementById('stRoiDiffInput').value = String(cfg.roi_diff_threshold ?? 2.6);
           document.getElementById('stHiresSourceSel').value = cfg.hires_source || 'trigger_frame';
           document.getElementById('stWowOnlyChk').checked = Boolean(cfg.wow_only);
         }
@@ -905,19 +1089,18 @@ DEBUG_HTML = """<!DOCTYPE html>
         runBtn.textContent = st.runtime_active ? '⏸️ 暫停背景監測' : '▶️ 立即啟動背景監測';
 
         document.getElementById('streamMetricChips').innerHTML = `
-          <span class="wchip ${st.active ? 'player' : ''}">狀態: ${st.active ? '🟢 運行中' : '⚪ 待命'}</span>
-          <span class="wchip zone">Stage1 模式: ${esc(cfg.stage1_mode)}</span>
-          <span class="wchip">掃描: ${stats.ticks || 0} 次 (靜止略過 ${stats.skipped_static || 0})</span>
-          <span class="wchip">快篩呼叫: ${stats.scout_calls || 0} 次 (${stats.last_scout_ms || 0} ms)</span>
-          <span class="wchip target">觸發 4K 精讀: ${stats.triggers || 0} 次 (${stats.last_hires_ms || 0} ms)</span>
+          <span class="wchip ${st.active ? 'player' : ''}">狀態: ${st.active ? (st.paused ? '⏸️ 暫停' : '🟢 運行中') : '⚪ 待命'}</span>
+          <span class="wchip zone">模式: ${esc(cfg.pipeline_mode || 'single_pass')}</span>
+          <span class="wchip">掃描: ${stats.ticks || 0} (靜止 ${stats.skipped_static || 0} / 雜訊 ${stats.skipped_noise || 0} / 穩窗 ${stats.skipped_settling || 0} / 過期 ${stats.skipped_stale || 0})</span>
+          <span class="wchip target">觸發: ${stats.triggers || 0} 次 (${stats.last_hires_ms || 0} ms)</span>
           <span class="wchip">Diff: 全 ${stats.last_global_diff || 0} / ROI ${stats.last_roi_diff || 0}</span>
-          <span class="wchip">3幀緩衝: ${st.buffer_frames || 0}/3 ｜ 冷卻剩餘: ${st.cooldown_remaining_sec || 0}s</span>
+          <span class="wchip">冷卻剩餘: ${st.cooldown_remaining_sec || 0}s</span>
         `;
 
         const last = stats.last_scout_result;
         const box = document.getElementById('streamLastScoutBox');
         if (last) {
-          box.textContent = `[${last.ts}] Stage 1 (${last.mode} · ${last.resolution}) → trigger=${last.trigger ? 'TRUE ⚡' : 'false'} | event=${last.event_type} | 原因：${last.reason || '(無)'}`;
+          box.textContent = `[${last.ts}] (${last.mode} · ${last.resolution}) → trigger=${last.trigger ? 'TRUE ⚡' : 'false'} | event=${last.event_type} | 原因：${last.reason || '(無)'}`;
           document.getElementById('streamScoutPreviewImg').src = '/v1/vision/stream/last-scout?t=' + Date.now();
         } else if (stats.last_error) {
           box.textContent = '⚠️ 最近錯誤：' + stats.last_error;
@@ -930,11 +1113,14 @@ DEBUG_HTML = """<!DOCTYPE html>
     async function saveStreamConfig(extraFields) {
       const payload = {
         enabled: document.getElementById('stEnabledChk').checked,
+        pipeline_mode: document.getElementById('stPipelineModeSel').value || 'single_pass',
         stage1_mode: selectedStage1Mode,
-        interval_sec: parseFloat(document.getElementById('stIntervalInput').value) || 3.0,
-        react_cooldown_sec: parseInt(document.getElementById('stCooldownInput').value, 10) || 60,
-        diff_threshold: parseFloat(document.getElementById('stGlobalDiffInput').value) || 1.6,
-        roi_diff_threshold: parseFloat(document.getElementById('stRoiDiffInput').value) || 2.4,
+        interval_sec: parseFloat(document.getElementById('stIntervalInput').value) || 4.0,
+        react_cooldown_sec: parseInt(document.getElementById('stCooldownInput').value, 10) || 120,
+        settle_sec: parseFloat(document.getElementById('stSettleInput').value) || 1.8,
+        max_stale_sec: parseFloat(document.getElementById('stMaxStaleInput').value) || 12.0,
+        diff_threshold: parseFloat(document.getElementById('stGlobalDiffInput').value) || 2.2,
+        roi_diff_threshold: parseFloat(document.getElementById('stRoiDiffInput').value) || 2.6,
         hires_source: document.getElementById('stHiresSourceSel').value,
         wow_only: document.getElementById('stWowOnlyChk').checked,
         ...(extraFields || {})

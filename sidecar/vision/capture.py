@@ -86,6 +86,8 @@ class GpuScreenCapturer:
         frame_bgr: np.ndarray,
         decision: PrivacyDecision,
         crop_mode: str,
+        *,
+        copy_crop: bool = True,
     ) -> tuple[np.ndarray, bool]:
         h, w = frame_bgr.shape[:2]
 
@@ -97,7 +99,8 @@ class GpuScreenCapturer:
             x2 = max(x1 + 1, min(w, right))
             y2 = max(y1 + 1, min(h, bottom))
             if (x2 - x1) >= 240 and (y2 - y1) >= 160:
-                return frame_bgr[y1:y2, x1:x2].copy(), True
+                view = frame_bgr[y1:y2, x1:x2]
+                return (view.copy() if copy_crop else view), True
 
         # Mode B: Full monitor with black-box masking over private background apps
         if not decision.mask_rects:
@@ -164,6 +167,7 @@ class GpuScreenCapturer:
         check_diff: bool = False,
         include_raw_bgr: bool = False,
         encode_jpeg: bool = True,
+        copy_crop: bool = True,
     ) -> CapturedImage:
         with self._lock:
             t0 = time.perf_counter()
@@ -171,9 +175,14 @@ class GpuScreenCapturer:
             capture_ms = (time.perf_counter() - t0) * 1000.0
 
             crop_mode = crop_mode_override or self.config.crop_mode
-            processed, cropped = self._apply_privacy_crop_and_mask(raw, decision, crop_mode)
+            processed, cropped = self._apply_privacy_crop_and_mask(
+                raw,
+                decision,
+                crop_mode,
+                copy_crop=copy_crop,
+            )
 
-            diff = self._compute_proactive_diff(processed, update_baseline=check_diff)
+            diff = self._compute_proactive_diff(processed, update_baseline=check_diff) if check_diff else 0.0
 
             if not encode_jpeg:
                 return CapturedImage(
