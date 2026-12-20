@@ -118,6 +118,10 @@ function createGpuVisionSidecar(options = {}) {
       }
       const spawnEnv = {
         ...process.env,
+        OPENCV_OPENCL_DEVICE: 'disabled',
+        OMP_NUM_THREADS: '2',
+        OPENBLAS_NUM_THREADS: '2',
+        MKL_NUM_THREADS: '2',
         ...(hintsFilePath ? { VISION_APP_HINTS_FILE: hintsFilePath } : {}),
         ...(vlmPromptsFilePath ? { VISION_VLM_PROMPTS_FILE: vlmPromptsFilePath } : {}),
         ...(workspaceDir ? { VISION_WORKSPACE_DIR: workspaceDir } : {}),
@@ -130,6 +134,13 @@ function createGpuVisionSidecar(options = {}) {
           windowsHide: true,
           stdio: ['ignore', 'ignore', 'pipe'],
         });
+        try {
+          if (proc.pid && os.constants && os.constants.priority) {
+            os.setPriority(proc.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
+          }
+        } catch {
+          // ignore if OS denies priority change
+        }
         childProc = proc;
         let stderrBuf = '';
 

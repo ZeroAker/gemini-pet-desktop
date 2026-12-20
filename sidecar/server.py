@@ -10,6 +10,12 @@ import sys
 import threading
 import time
 import uuid
+
+# Keep BLAS / OpenCV thread pools small so background vision never steals all CPU cores from games.
+os.environ.setdefault("OPENCV_OPENCL_DEVICE", "disabled")
+os.environ.setdefault("OMP_NUM_THREADS", "2")
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")
+os.environ.setdefault("MKL_NUM_THREADS", "2")
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -1489,7 +1495,38 @@ def make_handler(ctx: VisionServiceContext, server_ref: list[ThreadingHTTPServer
     return VisionHttpHandler
 
 
+def _apply_low_impact_runtime_limits() -> tuple[int, bool, str]:
+    """Lower sidecar process priority and cap OpenCV CPU/OpenCL usage to protect foreground game FPS."""
+    priority_label = "default"
+    if sys.platform == "win32":
+        try:
+            BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
+            kernel32 = ctypes.windll.kernel32
+            kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+            kernel32.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+            kernel32.SetPriorityClass.restype = ctypes.c_int
+            handle = kernel32.GetCurrentProcess()
+            if kernel32.SetPriorityClass(handle, BELOW_NORMAL_PRIORITY_CLASS):
+                priority_label = "BELOW_NORMAL"
+        except Exception as exc:
+            logger.warning("Failed to set BELOW_NORMAL priority: %s", exc)
+
+    cv_threads = -1
+    cv_opencl = False
+    try:
+        import cv2
+
+        cv2.ocl.setUseOpenCL(False)
+        cv2.setNumThreads(2)
+        cv_threads = int(cv2.getNumThreads())
+        cv_opencl = bool(cv2.ocl.useOpenCL())
+    except Exception as exc:
+        logger.warning("Failed to configure OpenCV runtime limits: %s", exc)
+    return cv_threads, cv_opencl, priority_label
+
+
 def main() -> None:
+    cv_threads, cv_opencl, priority_label = _apply_low_impact_runtime_limits()
     parser = argparse.ArgumentParser(description="Local GPU Screen Vision Sidecar")
     parser.add_argument("--parent-pid", type=int, default=0, help="Auto-exit when this parent PID terminates")
     parser.add_argument("--port", type=int, default=0, help="Override HTTP port")
@@ -1544,13 +1581,16 @@ def main() -> None:
     _start_parent_watchdog(args.parent_pid, server)
 
     logger.info(
-        "Local GPU Vision Sidecar listening on http://%s:%d (backend=%s, model=%s, crop=%s, parent_pid=%d)",
+        "Local GPU Vision Sidecar listening on http://%s:%d (backend=%s, model=%s, crop=%s, parent_pid=%d, priority=%s, cv_threads=%d, opencl=%s)",
         host,
         port,
         ctx.capturer.backend_name,
         ctx.settings.vlm.model,
         ctx.settings.capture.crop_mode,
         args.parent_pid,
+        priority_label,
+        cv_threads,
+        cv_opencl,
     )
     try:
         server.serve_forever()

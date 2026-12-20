@@ -189,7 +189,9 @@ class WinRtOcrWorker:
             return False
 
         try:
-            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(
+                subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0x00004000
+            )
             encoded_cmd = base64.b64encode(_PS_OCR_WORKER_SCRIPT.encode("utf-16le")).decode("ascii")
             self._proc = subprocess.Popen(
                 [
