@@ -275,7 +275,7 @@ const DEFAULT_VISION_CONFIG = Object.freeze({
   proactiveSensitivity: 'balanced',
   liveStreamPreset: 'balanced', // 'eco' | 'balanced' | 'realtime'
   liveStreamMinGapSec: 18,
-  liveStreamGeminiRelay: false,
+  liveStreamGeminiRelay: true,
   liveStreamWowOnly: false,
   privacyKeywords: [
     '1password',

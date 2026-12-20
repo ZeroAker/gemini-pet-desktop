@@ -1248,6 +1248,7 @@ def make_handler(ctx: VisionServiceContext, server_ref: list[ThreadingHTTPServer
                     return
                 finally:
                     ctx.live_companion.unsubscribe(sub_q)
+                return
             if path_only in ("/health", "/v1/vision/status"):
                 status = ctx.vlm.check_status()
                 stream_st = ctx.stream_watcher.get_status()

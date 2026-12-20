@@ -141,7 +141,7 @@ DEBUG_HTML = """<!DOCTYPE html>
     <div class="panel" style="margin-bottom:14px;border-color:rgba(124,240,180,0.32);background:rgba(18,32,28,0.45);">
       <div class="row" style="justify-content:space-between;margin-bottom:8px;">
         <div class="row" style="margin:0;">
-          <strong style="font-size:15px;">🎥 串流主動畫面陪伴（Qwen 即時串流直出）</strong>
+          <strong style="font-size:15px;">🎥 串流主動畫面陪伴（Qwen 睇畫面總結 → Gemini 出反應）</strong>
           <span class="badge b-skipped_static" id="liveStreamBadge">待機</span>
         </div>
         <div class="row" style="margin:0;">
@@ -180,7 +180,7 @@ DEBUG_HTML = """<!DOCTYPE html>
             </div>
           </div>
           <div class="field-row">
-            <label style="display:flex;align-items:center;gap:5px;"><input type="checkbox" id="lsGeminiRelayChk" /> ✨ 遇重點交由 Gemini 潤飾</label>
+            <label style="display:flex;align-items:center;gap:5px;"><input type="checkbox" id="lsGeminiRelayChk" /> ✨ Qwen 只出客觀總結 → Gemini 出反應（推薦）</label>
             <label style="display:flex;align-items:center;gap:5px;"><input type="checkbox" id="lsWowOnlyChk" /> 只喺 WoW 前景運行</label>
           </div>
           <div class="row" style="margin-top:6px;">

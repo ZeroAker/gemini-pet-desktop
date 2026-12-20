@@ -87,7 +87,7 @@ def get_default_live_stream_config() -> dict[str, Any]:
         "min_react_gap_sec": 18,
         "settle_sec": 1.5,
         "max_stale_sec": 6.0,
-        "gemini_relay": False,      # Optional: let Gemini polish important moments
+        "gemini_relay": True,       # True: Qwen summarizes frame -> Gemini writes reaction (recommended)
         "wow_only": False,
     }
 
@@ -184,6 +184,57 @@ def is_reply_too_similar(reply: str, recent_replies: list[str], threshold: float
         if union > 0 and (inter / union) >= threshold:
             return True
     return False
+
+
+def build_compact_summary_prompt(
+    *,
+    sensitivity: str,
+    app_identity: str,
+    frame_mode: str,
+    atlas_compact: str,
+    bridge_compact: str,
+    recent_summaries: list[str],
+    force: bool = False,
+) -> tuple[str, str]:
+    sens_rule = {
+        "quiet": "POLICY: Output PASS unless you see clear danger/death/low HP, boss fight, error/crash, big reward, or major scene change.",
+        "chatty": "POLICY: Summarize any clear gameplay action, movement, driving, video scene, coding progress, or visible change. Output PASS only for blank/idle/static screens.",
+        "balanced": "POLICY: Summarize only notable visible events or changes (combat/boss/low HP/death/driving incident/loot/new scene/error/interesting activity). Output PASS for routine standing, empty menus, loading screens, or unchanged frames.",
+    }.get(sensitivity, "POLICY: Summarize only notable visible events; otherwise output PASS.")
+    if force:
+        sens_rule = "POLICY: Manual test — MUST output a visual summary right now (do NOT output PASS)."
+
+    system_prompt = (
+        "你是遊戲與桌面畫面的客觀視覺觀察員，負責提供精準事實總結給下游對話 AI（Gemini）決定點樣同主人搭嘴。\n"
+        "輸出格式鐵律（二選一，絕不輸出 JSON、Markdown 或多餘解釋）：\n"
+        "1) 冇特別亮點／同上次差不多：只輸出四個英文字母 `PASS`\n"
+        "2) 有值得講嘅畫面變化或事件：只輸出 `情緒氛圍|20至55字客觀繁體中文畫面總結`\n"
+        "   情緒氛圍只限：idle / happy / thinking / sleepy / caring\n"
+        "   例：`happy|玩家喺雨夜駕駛跑車加速到 66 km/h，街道霓虹反光。` 或 `caring|玩家血條喺兩秒內急跌，正同兩名敵人近戰交鋒。`\n"
+        "嚴格禁令：\n"
+        "- **只寫你真係睇到嘅客觀事實同變化**，絕不扮桌寵講嘢、絕不寫感嘆詞或指揮句（嚴禁「嘩／哇／快啲／頂住／小心」）。\n"
+        "- 若有 Live WoW Bridge 或 Recognized game entities，必須優先採信該名稱與數值；唔確定嘅車型／角色名／數字唔好亂作。\n"
+        "- 嚴禁提 UID、FPS、Ping、水印或按鍵提示。"
+    )
+
+    frame_desc = (
+        "Input image is a horizontal temporal filmstrip [OLD] -> [NOW]. Describe what is happening NOW and what visibly changed from OLD to NOW."
+        if frame_mode in ("strip_2", "strip_3")
+        else "Input image is the live screenshot right now. Describe what is visibly happening."
+    )
+    user_parts = [
+        f"App/Game: {app_identity or 'Desktop'}.",
+        frame_desc,
+        sens_rule,
+    ]
+    if bridge_compact:
+        user_parts.append(f"Live WoW Bridge (exact ground truth): {bridge_compact}")
+    if atlas_compact:
+        user_parts.append(f"Recognized game entities: {atlas_compact}")
+    if recent_summaries:
+        user_parts.append("Recent summaries (output PASS if basically unchanged):\n" + "\n".join(f"- {r}" for r in recent_summaries[-3:]))
+    user_parts.append("Output ONLY `PASS` or `mood|客觀畫面總結`.")
+    return system_prompt, "\n".join(user_parts)
 
 
 def build_compact_live_prompt(
@@ -412,7 +463,7 @@ class LiveStreamCompanion:
         return self.get_status()
 
     def subscribe(self) -> queue.Queue[dict[str, Any]]:
-        q: queue.Queue[dict[str, Any]] = queue.Queue(maxlen=128)
+        q: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=128)
         with self._lock:
             self._subscribers.append(q)
         return q
@@ -750,15 +801,27 @@ class LiveStreamCompanion:
                 except Exception:
                     atlas_res = None
 
-            sys_prompt, user_text = build_compact_live_prompt(
-                sensitivity=str(cfg.get("sensitivity") or "balanced"),
-                app_identity=effective_identity,
-                frame_mode=frame_mode,
-                atlas_compact=_format_atlas_compact(atlas_res),
-                bridge_compact=_format_bridge_compact(curr_bridge),
-                recent_lines=list(self._recent_replies),
-                force=force,
-            )
+            summary_for_gemini = bool(cfg.get("gemini_relay"))
+            if summary_for_gemini:
+                sys_prompt, user_text = build_compact_summary_prompt(
+                    sensitivity=str(cfg.get("sensitivity") or "balanced"),
+                    app_identity=effective_identity,
+                    frame_mode=frame_mode,
+                    atlas_compact=_format_atlas_compact(atlas_res),
+                    bridge_compact=_format_bridge_compact(curr_bridge),
+                    recent_summaries=list(self._recent_replies),
+                    force=force,
+                )
+            else:
+                sys_prompt, user_text = build_compact_live_prompt(
+                    sensitivity=str(cfg.get("sensitivity") or "balanced"),
+                    app_identity=effective_identity,
+                    frame_mode=frame_mode,
+                    atlas_compact=_format_atlas_compact(atlas_res),
+                    bridge_compact=_format_bridge_compact(curr_bridge),
+                    recent_lines=list(self._recent_replies),
+                    force=force,
+                )
 
             ollama_url = str(overrides.get("ollama_url") or "") or None
             model_name = str(overrides.get("model") or "") or None
@@ -784,9 +847,9 @@ class LiveStreamCompanion:
                     user_text=user_text,
                     images_b64=[img_b64],
                     abort_event=self._abort_event,
-                    num_predict=88,
+                    num_predict=110 if summary_for_gemini else 88,
                     num_ctx=2048,
-                    temperature=0.55 if not force else 0.65,
+                    temperature=(0.25 if not force else 0.35) if summary_for_gemini else (0.55 if not force else 0.65),
                     ollama_url_override=ollama_url,
                     model_override=model_name,
                 ):
@@ -806,7 +869,7 @@ class LiveStreamCompanion:
                             self._abort_event.set()
                             break
                         if new_state == "react":
-                            # Live freshness guard before popping bubble!
+                            # Live freshness guard before popping bubble / relaying to Gemini!
                             if not force and (int(time.time() * 1000) - captured_at_ms) > max_stale_ms:
                                 with self._lock:
                                     self._stats["skipped_stale"] += 1
@@ -825,39 +888,43 @@ class LiveStreamCompanion:
                             state = "react"
                             emotion = new_emo
                             ttft_ms = (time.perf_counter() - t0) * 1000.0
-                            self._emit({
-                                "phase": "start",
-                                "stream_id": stream_id,
-                                "source": "live_stream_qwen",
-                                "emotion": emotion,
-                                "app_title": decision.foreground_title,
-                                "app_identity": effective_identity,
-                                "process_name": decision.foreground_process,
-                                "captured_at_ms": captured_at_ms,
-                                "ttft_ms": round(ttft_ms, 1),
-                                "text": "",
-                            })
+                            if not summary_for_gemini:
+                                self._emit({
+                                    "phase": "start",
+                                    "stream_id": stream_id,
+                                    "source": "live_stream_qwen",
+                                    "emotion": emotion,
+                                    "app_title": decision.foreground_title,
+                                    "app_identity": effective_identity,
+                                    "process_name": decision.foreground_process,
+                                    "captured_at_ms": captured_at_ms,
+                                    "ttft_ms": round(ttft_ms, 1),
+                                    "text": "",
+                                })
                             if rem:
                                 emitted_text = rem
-                                self._emit({
-                                    "phase": "delta",
-                                    "stream_id": stream_id,
-                                    "emotion": emotion,
-                                    "delta": rem,
-                                    "text": emitted_text,
-                                })
+                                if not summary_for_gemini:
+                                    self._emit({
+                                        "phase": "delta",
+                                        "stream_id": stream_id,
+                                        "emotion": emotion,
+                                        "delta": rem,
+                                        "text": emitted_text,
+                                    })
                     elif state == "react":
                         clean_chunk = chunk.replace("\n", " ")
                         if clean_chunk:
                             emitted_text += clean_chunk
-                            self._emit({
-                                "phase": "delta",
-                                "stream_id": stream_id,
-                                "emotion": emotion,
-                                "delta": clean_chunk,
-                                "text": emitted_text,
-                            })
-                            if len(emitted_text) >= 60:
+                            if not summary_for_gemini:
+                                self._emit({
+                                    "phase": "delta",
+                                    "stream_id": stream_id,
+                                    "emotion": emotion,
+                                    "delta": clean_chunk,
+                                    "text": emitted_text,
+                                })
+                            max_chars = 95 if summary_for_gemini else 60
+                            if len(emitted_text) >= max_chars:
                                 self._abort_event.set()
                                 break
             finally:
@@ -866,7 +933,7 @@ class LiveStreamCompanion:
                         self._active_stream_id = ""
 
             total_ms = (time.perf_counter() - t0) * 1000.0
-            final_text = redact_sensitive_text(emitted_text.strip().strip("`\"' "))[:90]
+            final_text = redact_sensitive_text(emitted_text.strip().strip("`\"' "))[: (120 if summary_for_gemini else 90)]
 
             if state != "react" or not final_text:
                 with self._lock:
@@ -885,9 +952,10 @@ class LiveStreamCompanion:
                 })
                 return {"ok": True, "stage": "pass", "total_ms": round(total_ms, 1)}
 
-            # Anti-repetition check after short reply completes
+            # Anti-repetition check after short summary/reply completes
             if not force and is_reply_too_similar(final_text, list(self._recent_replies)):
-                self._emit({"phase": "cancel", "stream_id": stream_id, "reason": "duplicate_reply"})
+                if not summary_for_gemini:
+                    self._emit({"phase": "cancel", "stream_id": stream_id, "reason": "duplicate_reply"})
                 with self._lock:
                     self._stats["skipped_repeat"] += 1
                     self._stats["last_skip_reason"] = "duplicate_reply"
@@ -903,6 +971,65 @@ class LiveStreamCompanion:
                 for kw in atlas_res["keywords"][:3]:
                     if kw not in keywords:
                         keywords.append(kw)
+            if summary_for_gemini:
+                relay_payload = {
+                    "phase": "summary_ready",
+                    "stream_id": stream_id,
+                    "source": "live_stream_summary",
+                    "emotion": emotion,
+                    "summary": final_text,
+                    "visible_evidence": [final_text],
+                    "app_title": decision.foreground_title,
+                    "app_identity": effective_identity,
+                    "process_name": decision.foreground_process,
+                    "keywords": keywords[:5],
+                    "captured_at_ms": captured_at_ms,
+                    "frame_age_ms": max(0, int(time.time() * 1000) - captured_at_ms),
+                    "ttft_ms": round(ttft_ms, 1),
+                    "elapsed_ms": round(total_ms, 1),
+                    "resolution": f"{enc_w}x{enc_h}",
+                    "sensitivity": str(cfg.get("sensitivity") or "balanced"),
+                    "force": bool(force),
+                    "scout_event": "manual_test" if force else ("window_switch" if window_switched else "live_stream_change"),
+                }
+                self._emit(relay_payload)
+                with self._lock:
+                    self._stats["react_count"] += 1
+                    self._stats["last_verdict"] = "SUMMARY→GEMINI"
+                    self._stats["last_reply"] = final_text
+                    self._stats["last_ttft_ms"] = round(ttft_ms, 1)
+                    self._stats["last_total_ms"] = round(total_ms, 1)
+                self._record_event({
+                    "verdict": "SUMMARY→GEMINI",
+                    "emotion": emotion,
+                    "text": final_text,
+                    "ttft_ms": round(ttft_ms, 1),
+                    "total_ms": round(total_ms, 1),
+                    "app": effective_identity,
+                    "res": f"{enc_w}x{enc_h}",
+                })
+                logger.info(
+                    "live-stream summary->gemini [ttft=%.0fms total=%.0fms | %dx%d %s] %s|%s",
+                    ttft_ms,
+                    total_ms,
+                    enc_w,
+                    enc_h,
+                    frame_mode,
+                    emotion,
+                    final_text[:80],
+                )
+                return {
+                    "ok": True,
+                    "stage": "summary_ready",
+                    "mode": "summary_for_gemini",
+                    "emotion": emotion,
+                    "summary": final_text,
+                    "reply": final_text,
+                    "ttft_ms": round(ttft_ms, 1),
+                    "total_ms": round(total_ms, 1),
+                    "resolution": f"{enc_w}x{enc_h}",
+                }
+
             summary_txt = f"{effective_identity}：{final_text}"
             done_payload = {
                 "phase": "done",
@@ -920,7 +1047,7 @@ class LiveStreamCompanion:
                 "ttft_ms": round(ttft_ms, 1),
                 "elapsed_ms": round(total_ms, 1),
                 "resolution": f"{enc_w}x{enc_h}",
-                "needs_gemini_relay": bool(cfg.get("gemini_relay")) and (window_switched or bool(bridge_fast_evt) or bool(atlas_res and atlas_res.get("other_entities"))),
+                "needs_gemini_relay": False,
             }
             self._emit(done_payload)
             with self._lock:
