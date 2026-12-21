@@ -39,6 +39,7 @@ let lastProactiveEvalAt = 0;
 let lastProactiveWinKey = '';
 let lastObservedWinKey = '';
 let lastWinChangedAt = Date.now();
+let lastGamePerfModeKey = '0|';
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
@@ -1118,6 +1119,19 @@ async function runAtlasJobPoll() {
       await visionService.syncStreamWatcher(true).catch(() => {});
     }
     const job = await visionService.popAtlasJob();
+    if (typeof visionService.getGameForegroundState === 'function') {
+      const fgState = visionService.getGameForegroundState();
+      const nextPerfActive = Boolean(cfg.companionMode === 'standard' && fgState && fgState.active);
+      const nextPerfProc = nextPerfActive ? String((fgState && fgState.process) || '') : '';
+      const nextPerfKey = `${nextPerfActive ? '1' : '0'}|${nextPerfProc}`;
+      if (nextPerfKey !== lastGamePerfModeKey) {
+        lastGamePerfModeKey = nextPerfKey;
+        mainWindow.webContents.send('pet:game-perf-mode', {
+          active: nextPerfActive,
+          process: nextPerfProc,
+        });
+      }
+    }
     if (job && job.job_id && mainWindow && !mainWindow.isDestroyed() && !isSetupMode) {
       mainWindow.webContents.send('vision:atlas-job', job);
     }

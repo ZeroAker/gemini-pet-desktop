@@ -1277,7 +1277,16 @@ def make_handler(ctx: VisionServiceContext, server_ref: list[ThreadingHTTPServer
                     self._send_json(200, ctx.handle_atlas_trigger_auto_cal(body))
                 elif path_only in ("/v1/vision/jobs/pop", "/v1/vision/atlas/jobs/pop"):
                     job = ctx.job_broker.pop_next_job()
-                    self._send_json(200, {"ok": True, "job": job})
+                    is_game_fg, fg_proc = ctx.stream_watcher.get_game_foreground_state()
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "job": job,
+                            "isGameForeground": is_game_fg,
+                            "foregroundProcess": fg_proc,
+                        },
+                    )
                 elif path_only in ("/v1/vision/jobs/complete", "/v1/vision/atlas/jobs/complete"):
                     jid = str(body.get("job_id") or "").strip()
                     res_obj = body.get("result") if isinstance(body.get("result"), dict) else {}

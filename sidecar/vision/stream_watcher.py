@@ -310,6 +310,9 @@ class StreamWatcher:
         self._last_death_react_at: float = 0.0
         self._last_atlas_scan_at: float = 0.0
         self._last_was_non_wow_game: bool = False
+        self._last_in_cooldown: bool = False
+        self._last_is_game_fg: bool = False
+        self._last_fg_process: str = ""
         self._last_was_settling: bool = False
         self._last_scout_jpeg: bytes | None = None
 
@@ -432,6 +435,12 @@ class StreamWatcher:
                     return active, None
                 self._event_cond.wait(timeout=rem)
 
+    def get_game_foreground_state(self) -> tuple[bool, str]:
+        with self._lock:
+            if not self._runtime_active or self._paused:
+                return False, ""
+            return bool(self._last_is_game_fg), str(self._last_fg_process)
+
     def get_status(self) -> dict[str, Any]:
         cfg = self.config_store.load()
         with self._lock:
@@ -445,6 +454,8 @@ class StreamWatcher:
                 "active": active,
                 "paused": self._paused,
                 "runtime_active": self._runtime_active,
+                "is_game_foreground": bool(self._last_is_game_fg) if active else False,
+                "foreground_process": str(self._last_fg_process) if active else "",
                 "config": effective_cfg,
                 "config_path": str(self.config_store.config_path),
                 "pending_count": len(self._pending_events),
@@ -465,6 +476,8 @@ class StreamWatcher:
                         self._stats["last_error"] = str(exc)[:180]
                 if self._last_was_settling:
                     wait_sec = 0.65
+                elif self._last_was_non_wow_game and self._last_in_cooldown:
+                    wait_sec = 5.0
                 elif self._last_was_non_wow_game:
                     wait_sec = 3.0
                 else:
@@ -525,6 +538,9 @@ class StreamWatcher:
             )
             self._last_was_non_wow_game = bool(atlas_matched)
             is_game_foreground = bool(wow_version or atlas_matched)
+            with self._lock:
+                self._last_is_game_fg = is_game_foreground
+                self._last_fg_process = str(decision.foreground_process or "") if is_game_foreground else ""
             win_key = f"{decision.foreground_process}|{decision.foreground_title}"
             now_ts = time.time()
 
@@ -552,16 +568,15 @@ class StreamWatcher:
                 window_switched = False
                 self._pending_switch_key = ""
 
-            # Pre-capture fast cooldown skip for ALL non-WoW apps (0 DXGI grab during cooldown unless Atlas scan due!):
+            # Pre-capture fast cooldown skip for ALL non-WoW apps (0 DXGI grab & 0 DINOv2 scan during cooldown!)
             eff_cooldown = self._effective_cooldown_sec(cfg, overrides)
             in_cooldown = self._last_trigger_at > 0 and (now_ts - self._last_trigger_at) < eff_cooldown
-            atlas_due = atlas_matched and (now_ts - self._last_atlas_scan_at) >= 12.0
+            self._last_in_cooldown = bool(in_cooldown)
             if (
                 not wow_version
                 and not force_scout
                 and not force_stage2
                 and in_cooldown
-                and not atlas_due
             ):
                 with self._lock:
                     self._stats["skipped_cooldown"] += 1
@@ -631,8 +646,8 @@ class StreamWatcher:
                 self._stats["last_roi_diff"] = round(roi_diff, 2)
                 self._stats["last_app"] = decision.foreground_title[:80]
 
-            # Stage 0 Background Game Visual Atlas Auto-Discovery (0 VLM cost):
-            if not wow_version and atlas_matched and (now_ts - self._last_atlas_scan_at) >= 12.0:
+            # Stage 0 Background Game Visual Atlas Auto-Discovery (0 VLM cost; skipped during cooldown to protect game FPS):
+            if not wow_version and atlas_matched and not in_cooldown and (now_ts - self._last_atlas_scan_at) >= 12.0:
                 self._last_atlas_scan_at = now_ts
                 try:
                     ctx.game_atlas.background_discover_frame(

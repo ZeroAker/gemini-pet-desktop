@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import importlib.util
 import logging
 import threading
 import time
@@ -35,28 +36,71 @@ class GpuScreenCapturer:
         self.config = config
         self._lock = threading.Lock()
         self._cam = None
+        self._use_bettercam_ondemand = False
         self._backend_name = "uninitialized"
         self._prev_proactive_thumb: np.ndarray | None = None
         self._init_backend()
 
     def _init_backend(self) -> None:
-        if self.config.backend != "mss":
+        backend = (self.config.backend or "auto").strip().lower()
+        if backend == "mss":
+            self._backend_name = "mss (GDI on-demand)"
+            logger.info("Initialized on-demand GDI capture: %s (monitor=%d)", self._backend_name, self.config.monitor_index)
+            return
+        if backend == "bettercam":
             try:
                 import bettercam  # type: ignore
 
                 self._cam = bettercam.create(output_idx=self.config.monitor_index, output_color="BGR")
-                self._backend_name = "bettercam (DXGI)"
-                logger.info("Initialized GPU-direct capture: %s (monitor=%d)", self._backend_name, self.config.monitor_index)
+                self._backend_name = "bettercam (DXGI persistent)"
+                logger.info("Initialized persistent GPU-direct capture: %s (monitor=%d)", self._backend_name, self.config.monitor_index)
                 return
             except Exception as exc:
-                if self.config.backend == "bettercam":
-                    raise RuntimeError(f"bettercam requested but failed: {exc}") from exc
-                logger.warning("bettercam unavailable (%s); falling back to mss", exc)
-        self._backend_name = "mss"
+                raise RuntimeError(f"bettercam requested but failed: {exc}") from exc
+
+        # Default "auto": use DXGI on-demand (create -> grab -> release) so no persistent IDXGIOutputDuplication
+        # handle stays attached during 3D gameplay (prevents breaking Direct Flip / MPO / Frame Generation).
+        if importlib.util.find_spec("bettercam") is not None:
+            self._use_bettercam_ondemand = True
+            self._backend_name = "bettercam (DXGI on-demand)"
+            logger.info("Configured on-demand DXGI capture: %s (monitor=%d)", self._backend_name, self.config.monitor_index)
+            return
+        self._backend_name = "mss (GDI on-demand)"
 
     @property
     def backend_name(self) -> str:
         return self._backend_name
+
+    def _grab_with_mss(self) -> np.ndarray:
+        import mss  # type: ignore
+
+        cls = getattr(mss, "MSS", None) or mss.mss
+        with cls() as sct:
+            idx = min(self.config.monitor_index + 1, len(sct.monitors) - 1)
+            raw = np.asarray(sct.grab(sct.monitors[idx]))
+            return raw[:, :, :3].copy()
+
+    def _grab_with_bettercam_ondemand(self) -> np.ndarray | None:
+        import bettercam  # type: ignore
+
+        cam = None
+        try:
+            cam = bettercam.create(output_idx=self.config.monitor_index, output_color="BGR")
+            for _ in range(4):
+                frame = cam.grab()
+                if frame is not None:
+                    return frame
+            return None
+        except Exception as exc:
+            logger.warning("on-demand bettercam grab failed (%s); falling back to mss", exc)
+            return None
+        finally:
+            if cam is not None:
+                try:
+                    cam.release()
+                except Exception:
+                    pass
+                del cam
 
     def close(self) -> None:
         with self._lock:
@@ -74,12 +118,11 @@ class GpuScreenCapturer:
                 if frame is not None:
                     return frame
             # If DXGI returned None (no desktop update since last grab), fallback once to mss
-        import mss  # type: ignore
-
-        with mss.mss() as sct:
-            idx = min(self.config.monitor_index + 1, len(sct.monitors) - 1)
-            raw = np.asarray(sct.grab(sct.monitors[idx]))
-            return raw[:, :, :3].copy()
+        elif self._use_bettercam_ondemand:
+            frame = self._grab_with_bettercam_ondemand()
+            if frame is not None:
+                return frame
+        return self._grab_with_mss()
 
     @staticmethod
     def _apply_privacy_crop_and_mask(

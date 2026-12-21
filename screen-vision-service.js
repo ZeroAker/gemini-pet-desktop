@@ -1439,6 +1439,7 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow, docum
 
   let streamWatcherActiveFlag = false;
   let lastPausedState = null;
+  let lastGameFgState = { active: false, process: '' };
 
   async function setProactivePaused(paused) {
     const nextPaused = Boolean(paused);
@@ -1682,12 +1683,25 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow, docum
 
   async function popAtlasJob() {
     const healthy = await gpuSidecar.isHealthy(400);
-    if (!healthy) return null;
+    if (!healthy) {
+      lastGameFgState = { active: false, process: '' };
+      return null;
+    }
     const res = await gpuSidecar.postJson('/v1/vision/jobs/pop', {}, 2500);
-    if (res && res.ok && res.job && res.job.job_id) {
-      return res.job;
+    if (res && res.ok) {
+      lastGameFgState = {
+        active: Boolean(res.isGameForeground),
+        process: String(res.foregroundProcess || ''),
+      };
+      if (res.job && res.job.job_id) {
+        return res.job;
+      }
     }
     return null;
+  }
+
+  function getGameForegroundState() {
+    return { ...lastGameFgState };
   }
 
   async function completeAtlasJob(jobId, result) {
@@ -1729,6 +1743,7 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow, docum
     pollStreamEvent,
     isStreamWatcherActive,
     popAtlasJob,
+    getGameForegroundState,
     completeAtlasJob,
     stop,
   };
