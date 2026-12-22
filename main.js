@@ -18,6 +18,13 @@ const DEFAULT_SETTINGS = Object.freeze({
   avatarScale: 1,
   bubbleScale: 1,
 });
+const LIVE2D_ASSETS_DIR = path.join(__dirname, 'assets', 'live2d');
+const LIVE2D_REQUIRED_FILES = Object.freeze({
+  js: 'p2l.js',
+  wasm: 'p2l_runtime.wasm',
+  rig: 'gemini_pet_chibi.p2lrt',
+});
+const CURSOR_GAZE_INTERVAL_MS = 33;
 
 let mainWindow = null;
 let settingsWindow = null;
@@ -32,6 +39,7 @@ let saveBoundsTimer = null;
 let proactiveWatchTimer = null;
 let streamPollTimer = null;
 let atlasJobTimer = null;
+let cursorGazeTimer = null;
 let isProactiveTickRunning = false;
 let isStreamPollRunning = false;
 let isAtlasJobPollRunning = false;
@@ -40,6 +48,9 @@ let lastProactiveWinKey = '';
 let lastObservedWinKey = '';
 let lastWinChangedAt = Date.now();
 let lastGamePerfModeKey = '0|';
+let cachedDisplaySettings = { ...DEFAULT_SETTINGS };
+let lastGazeSentX = null;
+let lastGazeSentY = null;
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
@@ -193,12 +204,14 @@ function sanitizeSettings(raw) {
 
 function loadSavedSettings() {
   const data = readConfigFile();
-  return sanitizeSettings(data.settings);
+  cachedDisplaySettings = sanitizeSettings(data.settings);
+  return cachedDisplaySettings;
 }
 
 function saveSettingsToDisk(rawSettings) {
   const sanitized = sanitizeSettings(rawSettings);
   writeConfigFile({ settings: sanitized });
+  cachedDisplaySettings = sanitized;
   return sanitized;
 }
 
@@ -895,6 +908,35 @@ ipcMain.on('pet:open-settings', (event) => {
   openSettingsWindow();
 });
 
+ipcMain.handle('pet:load-live2d-bundle', (event) => {
+  if (!assertTrustedIpcSender(event)) {
+    throw new Error('未授權的 IPC 呼叫來源');
+  }
+  try {
+    const jsPath = path.join(LIVE2D_ASSETS_DIR, LIVE2D_REQUIRED_FILES.js);
+    const wasmPath = path.join(LIVE2D_ASSETS_DIR, LIVE2D_REQUIRED_FILES.wasm);
+    const rigPath = path.join(LIVE2D_ASSETS_DIR, LIVE2D_REQUIRED_FILES.rig);
+    if (!fs.existsSync(jsPath) || !fs.existsSync(wasmPath) || !fs.existsSync(rigPath)) {
+      return { ok: false, reason: 'missing' };
+    }
+    const jsText = fs.readFileSync(jsPath, 'utf8');
+    const wasmBuf = fs.readFileSync(wasmPath);
+    const rigBuf = fs.readFileSync(rigPath);
+    return {
+      ok: true,
+      jsText,
+      wasmBytes: new Uint8Array(wasmBuf.buffer, wasmBuf.byteOffset, wasmBuf.byteLength),
+      rigBytes: new Uint8Array(rigBuf.buffer, rigBuf.byteOffset, rigBuf.byteLength),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      reason: 'read_error',
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+});
+
 ipcMain.handle('wa:connect', (event) => {
   if (!assertTrustedIpcSender(event)) {
     throw new Error('未授權的 IPC 呼叫來源');
@@ -1237,6 +1279,37 @@ async function runProactiveWatchTick() {
   }
 }
 
+function pushGlobalCursorGaze() {
+  if (isQuitting || isSetupMode || !mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible()) return;
+  if (lastGamePerfModeKey.startsWith('1|')) return;
+  try {
+    const cursor = screen.getCursorScreenPoint();
+    const bounds = mainWindow.getBounds();
+    const avatarScale = (cachedDisplaySettings && Number(cachedDisplaySettings.avatarScale)) || 1;
+    const stageWidth = Math.round(180 * avatarScale);
+    const stageHeight = Math.round(200 * avatarScale);
+    const headX = bounds.x + bounds.width - 10 - stageWidth * 0.5;
+    const headY = bounds.y + bounds.height - 10 - stageHeight * 0.65;
+    const rawX = (cursor.x - headX) / 560;
+    const rawY = (headY - cursor.y) / 460;
+    const gx = Math.round(Math.max(-1, Math.min(1, rawX)) * 1000) / 1000;
+    const gy = Math.round(Math.max(-1, Math.min(1, rawY)) * 1000) / 1000;
+    if (
+      lastGazeSentX !== null &&
+      lastGazeSentY !== null &&
+      Math.abs(gx - lastGazeSentX) < 0.008 &&
+      Math.abs(gy - lastGazeSentY) < 0.008
+    ) {
+      return;
+    }
+    lastGazeSentX = gx;
+    lastGazeSentY = gy;
+    mainWindow.webContents.send('pet:cursor-gaze', { x: gx, y: gy });
+  } catch {
+    // ignore transient display query errors
+  }
+}
+
 app.on('before-quit', () => {
   isQuitting = true;
   if (proactiveWatchTimer) {
@@ -1250,6 +1323,10 @@ app.on('before-quit', () => {
   if (atlasJobTimer) {
     clearInterval(atlasJobTimer);
     atlasJobTimer = null;
+  }
+  if (cursorGazeTimer) {
+    clearInterval(cursorGazeTimer);
+    cursorGazeTimer = null;
   }
   if (visionService && typeof visionService.stop === 'function') {
     visionService.stop();
@@ -1330,6 +1407,9 @@ app.whenReady().then(() => {
   atlasJobTimer = setInterval(() => {
     runAtlasJobPoll().catch(() => {});
   }, 2000);
+  cursorGazeTimer = setInterval(() => {
+    pushGlobalCursorGaze();
+  }, CURSOR_GAZE_INTERVAL_MS);
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {

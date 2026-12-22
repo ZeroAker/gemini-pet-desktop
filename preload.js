@@ -26,6 +26,8 @@ contextBridge.exposeInMainWorld('electronPet', {
   saveSettings: (settings) => ipcRenderer.invoke('pet:save-settings', settings),
   resetSettings: () => ipcRenderer.invoke('pet:reset-settings'),
   openSettings: () => ipcRenderer.send('pet:open-settings'),
+  loadLive2dBundle: () => ipcRenderer.invoke('pet:load-live2d-bundle'),
+  onCursorGaze: (cb) => subscribeChannel('pet:cursor-gaze', cb),
   waConnect: () => ipcRenderer.invoke('wa:connect'),
   waDisconnect: () => ipcRenderer.invoke('wa:disconnect'),
   waGetStatus: () => ipcRenderer.invoke('wa:get-status'),
