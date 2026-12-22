@@ -199,6 +199,16 @@ DEBUG_HTML = """<!DOCTYPE html>
             <input type="number" id="stRoiDiffInput" min="0.5" max="25" step="0.2" value="2.6" />
           </div>
         </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="stWowOtCooldownInput">WoW OT 播報冷卻（秒，0=關閉）</label>
+            <input type="number" id="stWowOtCooldownInput" min="0" max="3600" step="30" value="600" />
+          </div>
+          <div class="field">
+            <label for="stWowOtMinGroupInput">WoW OT 最少隊伍人數（2–40）</label>
+            <input type="number" id="stWowOtMinGroupInput" min="2" max="40" step="1" value="3" />
+          </div>
+        </div>
         <div class="field">
           <label for="stHiresSourceSel">Stage 2 精讀畫面來源（僅兩段式）</label>
           <select id="stHiresSourceSel">
@@ -935,6 +945,10 @@ DEBUG_HTML = """<!DOCTYPE html>
           document.getElementById('stMaxStaleInput').value = String(cfg.max_stale_sec ?? 12);
           document.getElementById('stGlobalDiffInput').value = String(cfg.diff_threshold ?? 2.2);
           document.getElementById('stRoiDiffInput').value = String(cfg.roi_diff_threshold ?? 2.6);
+          const otCdEl = document.getElementById('stWowOtCooldownInput');
+          if (otCdEl) otCdEl.value = String(cfg.wow_ot_cooldown_sec ?? 600);
+          const otGrpEl = document.getElementById('stWowOtMinGroupInput');
+          if (otGrpEl) otGrpEl.value = String(cfg.wow_ot_min_group ?? 3);
           document.getElementById('stHiresSourceSel').value = cfg.hires_source || 'trigger_frame';
           document.getElementById('stWowOnlyChk').checked = Boolean(cfg.wow_only);
         }
@@ -983,6 +997,11 @@ DEBUG_HTML = """<!DOCTYPE html>
         max_stale_sec: parseFloat(document.getElementById('stMaxStaleInput').value) || 12.0,
         diff_threshold: parseFloat(document.getElementById('stGlobalDiffInput').value) || 2.2,
         roi_diff_threshold: parseFloat(document.getElementById('stRoiDiffInput').value) || 2.6,
+        wow_ot_cooldown_sec: (() => {
+          const v = parseInt(document.getElementById('stWowOtCooldownInput')?.value, 10);
+          return Number.isFinite(v) ? v : 600;
+        })(),
+        wow_ot_min_group: parseInt(document.getElementById('stWowOtMinGroupInput')?.value, 10) || 3,
         hires_source: document.getElementById('stHiresSourceSel').value,
         wow_only: document.getElementById('stWowOnlyChk').checked,
         ...(extraFields || {})

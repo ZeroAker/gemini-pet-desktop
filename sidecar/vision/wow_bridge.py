@@ -818,6 +818,8 @@ def bridge_to_prompt_block(bridge: dict[str, Any] | None) -> str:
 def detect_bridge_fast_trigger(
     prev_bridge: dict[str, Any] | None,
     curr_bridge: dict[str, Any] | None,
+    *,
+    ot_min_group: int = 3,
 ) -> tuple[str, str, bool] | None:
     """Detect high-value real-time WoW events in 0.05ms from bridge state deltas for Stage 1 fast-path.
 
@@ -836,21 +838,28 @@ def detect_bridge_fast_trigger(
     if cp.get("is_dead") and not pp.get("is_dead"):
         return ("player_death", "主人剛剛角色陣亡／靈魂狀態！", True)
 
-    # 2. Role-aware Aggro / OT detection (ONLY in group >= 2 during combat; NEVER false-alarm when solo!)
-    if g_cnt >= 2 and curr_bridge.get("in_combat") and ct.get("exists") and ct.get("kind") in ("boss", "elite", "rare", "mob"):
+    # 2. Role-aware Aggro / OT detection (strict anti-spam: requires known role, party >= ot_min_group, meaningful mob, and real threat!)
+    t_kind = str(ct.get("kind") or "")
+    cur_hp = int(cp.get("hp_pct", -1))
+    min_grp = max(2, min(40, int(ot_min_group)))
+    if g_cnt >= min_grp and curr_bridge.get("in_combat") and ct.get("exists") and t_kind in ("boss", "elite", "rare"):
         tname = ct.get("name") or "目標"
         if role == "tank":
-            # Tank inverted logic: losing aggro to a non-tank teammate IS the emergency!
+            # Tank inverted logic: losing aggro on a boss/elite/rare to a teammate IS the emergency!
             if ct.get("tank_lost_aggro") and not pt.get("tank_lost_aggro"):
                 tot_n = ct.get("target_of_target") or "隊友"
                 return ("tank_lost_aggro", f"甩仇恨／隊友 OT：{tname} 轉頭打 {tot_n}，坦克快拉返住！", False)
-        else:
-            # DPS / Healer logic: enemy targeting player IS OT!
+        elif role == "healer":
+            # Healer getting targeted by a boss/elite/rare is genuinely dangerous
             if ct.get("targeting_player") and not pt.get("targeting_player"):
-                return ("ot_aggro", f"OT 警告：{tname} 轉頭攻擊主人！", False)
+                return ("ot_aggro", f"補師 OT 警告：{tname} 轉頭攻擊主人！", False)
+        elif role == "dps":
+            # DPS only warns on bosses or when HP has actually dropped (<= 75%) on elite/rare
+            if ct.get("targeting_player") and not pt.get("targeting_player"):
+                if t_kind == "boss" or (0 < cur_hp <= 75):
+                    return ("ot_aggro", f"OT 警告：{tname} 轉頭攻擊主人！", False)
 
     # 3. Player dropped into low HP danger (<= 30%)
-    cur_hp = int(cp.get("hp_pct", -1))
     prev_hp = int(pp.get("hp_pct", 100)) if prev_bridge else 100
     if 0 < cur_hp <= 30 and prev_hp > 35:
         return ("low_hp", f"殘血警告（血量 {cur_hp}%）", False)
