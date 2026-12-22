@@ -31,7 +31,7 @@ const DEFAULT_VLM_PROMPTS = Object.freeze({
     chatty:
       'REACTION POLICY (CHATTY): Set should_react=true for ALMOST ANY visible activity (coding, browsing, watching videos, gaming, reading, editing, etc.). ONLY set should_react=false if the screen is completely blank, black, locked, or unreadable.',
     balanced:
-      'REACTION POLICY (BALANCED): Set should_react=true whenever you see concrete user activity (writing/debugging code, reading an article/post, watching video, playing a game, errors, or clear UI content). ONLY set should_react=false for empty desktop, blank/loading screens, or totally uninteresting OS dialogs.',
+      'REACTION POLICY (BALANCED): Quiet by default. Set should_react=true ONLY for genuinely noteworthy or helpful moments: errors/crashes/build failures, boss/combat highlights or game setbacks, a distinct new video/article topic, product/price comparison, or meaningful scene shifts. Set should_react=false for routine code editing/typing, static unchanged web pages, loading/transition screens, empty desktop, or routine OS dialogs.',
     quiet:
       'REACTION POLICY (QUIET): ONLY set should_react=true for obvious errors/crashes, completed tasks/popups, or clear entertainment (games/videos). Set should_react=false for routine coding, browsing, or idle screens.',
   },
@@ -120,6 +120,44 @@ const DEFAULT_APP_HINTS = Object.freeze([
     tags: ['youtube', 'video'],
     focus_prompt:
       'Focus on the exact video title, creator/channel, and what is happening in the video player. Ignore browser tabs, address bar, or sidebar layout.',
+  },
+  {
+    match_process: ['code.exe', 'cursor.exe', 'windsurf.exe'],
+    display_name: 'Code IDE',
+    tags: ['coding', 'ide'],
+    focus_prompt:
+      'Focus ONLY on meaningful anomalies or major task context: visible terminal/problems errors, build or test failures, exception tracebacks, or key dialog prompts. Ignore routine code editing, file explorer sidebars, and generic editor chrome.',
+  },
+  {
+    match_process: ['windowsterminal.exe', 'powershell.exe', 'pwsh.exe', 'cmd.exe'],
+    display_name: 'Windows Terminal',
+    tags: ['terminal', 'cli'],
+    focus_prompt:
+      'Focus on the command outcome, exact error codes, exception names, package names, or build/test failures. Ignore prompt prefixes, shell banners, and routine directory listings.',
+  },
+  {
+    match_process: ['chrome.exe', 'msedge.exe', 'firefox.exe', 'brave.exe', 'arc.exe'],
+    match_title: ['bilibili', '嗶哩嗶哩', 'twitch'],
+    display_name: '影片／直播',
+    tags: ['video', 'stream'],
+    focus_prompt:
+      'Focus on the video or stream title, creator/streamer name, and main visual content in the player. Ignore browser chrome, danmaku clutter, or sidebar recommendations.',
+  },
+  {
+    match_process: ['chrome.exe', 'msedge.exe', 'firefox.exe', 'brave.exe', 'arc.exe'],
+    match_title: ['github', 'stackoverflow', 'stack overflow', 'mdn', 'docs', 'documentation', 'arxiv', '.pdf'],
+    display_name: '技術文件／文章',
+    tags: ['docs', 'reading'],
+    focus_prompt:
+      'Focus on the repo/article title, technical problem, key section heading, or main conclusion visible. Ignore navigation bars, footers, and generic page layout.',
+  },
+  {
+    match_process: ['chrome.exe', 'msedge.exe', 'firefox.exe', 'brave.exe', 'arc.exe'],
+    match_title: ['amazon', 'price.com', 'hktvmall', '淘寶', 'taobao', 'hkepc', '評測', '開箱', '格價'],
+    display_name: '商品／格價評測',
+    tags: ['shopping', 'review'],
+    focus_prompt:
+      'Focus on the exact product model/brand, listed price, key specs, or review verdict shown on screen. Ignore ads, cart icons, and generic store navigation.',
   },
 ]);
 
@@ -1534,6 +1572,11 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow, docum
         frame_age_ms: ev.frame_age_ms || 0,
         scout_event: ev.scout_event || '',
         scout_reason: ev.scout_reason || '',
+        scene_type: typeof ev.scene_type === 'string' ? ev.scene_type : '',
+        ocr_excerpt: typeof ev.ocr_excerpt === 'string' ? ev.ocr_excerpt.slice(0, 600) : '',
+        state_delta: typeof ev.state_delta === 'string' ? ev.state_delta.slice(0, 200) : '',
+        game_scene_mode: typeof ev.game_scene_mode === 'string' ? ev.game_scene_mode : '',
+        tension: typeof ev.tension === 'string' ? ev.tension : '',
         sensitivity: config.proactiveSensitivity,
         app_title: ev.app_title || '',
         app_identity: identity,
@@ -1577,21 +1620,57 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow, docum
           .filter(Boolean)
       : [];
 
+    const hkHm = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Hong_Kong',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(new Date());
+    const hkHour = Number.parseInt(hkHm.split(':')[0] || '0', 10) % 24;
+    const hkPeriod =
+      hkHour < 5 ? '凌晨熬夜時段'
+      : hkHour < 9 ? '清晨'
+      : hkHour < 12 ? '上午'
+      : hkHour < 14 ? '午飯時段'
+      : hkHour < 18 ? '下午'
+      : hkHour < 22 ? '晚間'
+      : '深夜';
+    const unansweredCount = Number.isFinite(Number(payload.unanswered_reaction_count))
+      ? Math.max(0, Math.min(20, Math.round(Number(payload.unanswered_reaction_count))))
+      : 0;
+    const sceneType = typeof payload.scene_type === 'string' ? payload.scene_type.trim() : '';
+    const stateDelta = typeof payload.state_delta === 'string' ? payload.state_delta.trim().slice(0, 200) : '';
+    const ocrExcerpt = typeof payload.ocr_excerpt === 'string' ? payload.ocr_excerpt.trim().slice(0, 400) : '';
+
     const sysPrompt = [
-      '你係坐喺主人電腦桌面陪佢打機嘅香港 AI 桌寵，似真人朋友咁自然搭嘴（只講 1 個焦點，8–26 字短口語）。',
-      '嚴禁做戰況播報、嚴禁硬譯書面語連接詞（禁「而」「並且」「同時」「自身」「進行」「觸發」「顯示」「僅剩」）、唔使句句加語尾助詞、嚴禁疊字怪尾（架啦/喎啦）。',
-      '示範：✅「喂！得返兩成血，快啲飲水頂住！」✅「嘩，兩隻 Boss 一齊嚟，今鋪硬仗！」✅「呼～好彩拉得返條命！」',
+      '你係住喺主人電腦桌面陪佢做嘢同打機嘅香港老友桌寵，語氣平衡親切（貼心為主，間唔中輕吐槽），只揀 1 個最搶眼焦點自然搭嘴。',
+      '普通陪伴講 8–28 字短口語；報錯／長文／格價／卡關輔助可講 18–56 字短評並附 1 粒安全 quick_action 按鈕。',
+      '嚴禁播報腔、嚴禁翻譯腔（「而」「並且」「同時」「進行」「顯示」「僅剩」）、唔使句句加語尾助詞、嚴禁疊字怪尾（架啦/喎啦）。',
+      'quick_action 規則：預設 assist_type="none"、quick_action=null；非遊戲報錯用 explain_error、長文用 summarize、產品格價用 web_search；遊戲只限「卡關／挑戰失敗／滅團」先用 game_guide，普通打王或抽卡唔出按鈕！prompt 嚴禁含本地路徑、Email 或 API key。',
+      '正向示範：',
+      '- Terminal 報錯 → 「又撞 EPERM，多數係權限鎖住咗，要唔要幫你查解法？」（assist_type:"explain_error", quick_action:{"label":"🔍 幫我查解法","prompt":"幫我上網查 Windows Node.js EPERM 權限錯誤解法"}）',
+      '- 凌晨改 code → 「成一點幾仲追緊 bug？搞掂呢個位就瞓啦。」（assist_type:"none", quick_action:null）',
+      '- YouTube 新片 → 「轉咗睇評測片？呢件野近排幾多討論。」（assist_type:"none", quick_action:null）',
+      '- 遊戲滅團／卡關 → 「呢隻王又滅咗？要唔要幫你查下機制拆解？」（assist_type:"game_guide", quick_action:{"label":"📖 查打法攻略","prompt":"幫我上網查 魔獸世界 煙網蛛后 打法攻略"}）',
+      '- 血量拉滿 → 「呼～好彩拉得返條命！」（assist_type:"none", quick_action:null）',
       cantoneseRule,
       extraRule,
-      '只可根據畫面實證作反應，絕不捏造，亦唔好重複自己上次講過嘅意思或同一個語尾。',
-      '嚴格只輸出 JSON：{"should_react": true或false, "reply": "8至26字自然香港廣東話口語", "emotion": "idle|happy|thinking|sleepy|caring"}',
+      `香港時間：${hkHm}（${hkPeriod}）。`,
+      !payload.force && unansweredCount >= 2
+        ? `主人已連續 ${unansweredCount} 次未理你，多半忙緊；除非嚴重報錯／陣亡，否則優先設 should_react=false，或只講 1 句唔使覆嘅低壓短句（禁拋問句）。`
+        : '',
+      '只可根據畫面實證／OCR 作反應，絕不捏造，亦唔好重複自己上次講過嘅意思或同一個語尾。',
+      '嚴格只輸出 JSON：{"should_react": true或false, "reply": "自然香港廣東話口語", "emotion": "idle|happy|thinking|sleepy|caring", "assist_type": "none|web_search|explain_error|summarize|game_guide", "quick_action": {"label": "按鈕字", "prompt": "安全查詢"} 或 null}',
     ]
       .filter(Boolean)
       .join('\n');
 
     const userText = [
       payload.app_identity ? `程式／遊戲：${String(payload.app_identity).slice(0, 120)}` : '',
+      sceneType ? `場景：${sceneType}` : '',
+      stateDelta ? `剛剛變化（優先講轉折）：${stateDelta}` : '',
       evidence.length > 0 ? `畫面實證：\n- ${evidence.join('\n- ')}` : '',
+      ocrExcerpt ? `OCR 摘錄（核對錯誤碼／標題用）：${ocrExcerpt}` : '',
       `摘要：${String(payload.summary || '').slice(0, 450)}`,
       recentMem.length > 0 ? `避免重複：\n${recentMem.join('\n')}` : '',
       payload.force ? '（今次係手動測試，請務必設 should_react=true）' : '',
@@ -1608,6 +1687,14 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow, docum
         should_react: { type: 'boolean' },
         reply: { type: 'string' },
         emotion: { type: 'string', enum: ['idle', 'happy', 'thinking', 'sleepy', 'caring'] },
+        assist_type: { type: 'string', enum: ['none', 'web_search', 'explain_error', 'summarize', 'game_guide'] },
+        quick_action: {
+          type: ['object', 'null'],
+          properties: {
+            label: { type: 'string' },
+            prompt: { type: 'string' },
+          },
+        },
       },
       required: ['should_react', 'reply', 'emotion'],
     };
@@ -1619,7 +1706,7 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow, docum
         keep_alive: '30m',
         format: schema,
         ...(includeThink ? { think: false } : {}),
-        options: { temperature: 0.7, num_predict: 120 },
+        options: { temperature: 0.72, num_predict: 220 },
         messages: [
           { role: 'system', content: sysPrompt },
           { role: 'user', content: userText },
@@ -1657,15 +1744,35 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow, docum
         return { ok: false, should_react: false, error: '本機模型未回傳合法 JSON' };
       }
       const parsed = JSON.parse(match[0]);
-      const reply = typeof parsed.reply === 'string' ? parsed.reply.trim().slice(0, 100) : '';
+      const reply = typeof parsed.reply === 'string' ? parsed.reply.trim().slice(0, 140) : '';
       const validEmotions = ['idle', 'happy', 'thinking', 'sleepy', 'caring'];
       const emotion = validEmotions.includes(parsed.emotion) ? parsed.emotion : 'idle';
+      const validAssists = ['none', 'web_search', 'explain_error', 'summarize', 'game_guide'];
+      let assistType = validAssists.includes(parsed.assist_type) ? parsed.assist_type : 'none';
+      const secretRe = /\b(?:(?:sk|pk|rk)[-_]|ghp_|gho_|glpat-|AIza)[A-Za-z0-9_\-]{8,}\b|bearer\s+[A-Za-z0-9._\-]{10,}|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|\b(?:\d[ -]*?){13,19}\b/i;
+      const localPathRe = /(?:[A-Za-z]:\\[^\s"'`<>|]+|(?:\/Users|\/home)\/[^\s"'`<>|]+)/g;
+      let quickAction = null;
+      if (parsed.quick_action && typeof parsed.quick_action === 'object') {
+        const rawL = typeof parsed.quick_action.label === 'string' ? parsed.quick_action.label.trim() : '';
+        const rawP = typeof parsed.quick_action.prompt === 'string' ? parsed.quick_action.prompt.trim() : '';
+        if (rawL && rawP && !secretRe.test(rawL) && !secretRe.test(rawP)) {
+          const cleanL = rawL.replace(localPathRe, '').replace(/\s+/g, ' ').trim().slice(0, 18);
+          const cleanP = rawP.replace(localPathRe, '').replace(/\s+/g, ' ').trim().slice(0, 180);
+          if (cleanL.length >= 2 && cleanP.length >= 6) {
+            quickAction = { label: cleanL, prompt: cleanP };
+          }
+        }
+      }
+      if (!quickAction) assistType = 'none';
+      const shouldReact = Boolean(parsed.should_react) && reply.length > 0;
       return {
         ok: true,
-        should_react: Boolean(parsed.should_react) && reply.length > 0,
+        should_react: shouldReact,
         reply,
         emotion,
         sticker: null,
+        assist_type: shouldReact ? assistType : 'none',
+        quick_action: shouldReact ? quickAction : null,
         elapsed_ms: Date.now() - startedAt,
       };
     } catch (err) {

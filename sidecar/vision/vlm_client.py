@@ -32,6 +32,20 @@ CAPTURE_SCHEMA: dict[str, Any] = {
     "required": ["visible_evidence", "summary", "mood_hint"],
 }
 
+GAME_SCENE_MODES = [
+    "boss_fight",
+    "combat",
+    "story_dialogue",
+    "cutscene",
+    "gacha_menu",
+    "exploration",
+    "driving",
+    "loading",
+    "menu",
+    "other",
+]
+SCENE_TENSIONS = ["low", "mid", "high"]
+
 PROACTIVE_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -51,6 +65,16 @@ PROACTIVE_SCHEMA: dict[str, Any] = {
         },
     },
     "required": ["visible_evidence", "should_react", "summary", "keywords", "mood_hint"],
+}
+
+GAME_PROACTIVE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        **PROACTIVE_SCHEMA["properties"],
+        "game_scene_mode": {"type": "string", "enum": GAME_SCENE_MODES},
+        "tension": {"type": "string", "enum": SCENE_TENSIONS},
+    },
+    "required": ["visible_evidence", "should_react", "summary", "keywords", "mood_hint", "game_scene_mode", "tension"],
 }
 
 SCOUT_EVENT_TYPES = [
@@ -127,9 +151,9 @@ SENSITIVITY_RULES: dict[str, str] = {
         "ONLY set should_react=false if the screen is completely blank, black, locked, or unreadable."
     ),
     "balanced": (
-        "REACTION POLICY (BALANCED): Set should_react=true whenever you see concrete user activity "
-        "(writing/debugging code, reading an article/post, watching video, playing a game, errors, or clear UI content). "
-        "ONLY set should_react=false for empty desktop, blank/loading screens, or totally uninteresting OS dialogs."
+        "REACTION POLICY (BALANCED): Quiet by default. Set should_react=true ONLY for genuinely noteworthy or helpful moments: "
+        "errors/crashes/build failures, boss/combat highlights or game setbacks, a distinct new video/article topic, product/price comparison, or meaningful scene shifts. "
+        "Set should_react=false for routine code editing/typing, static unchanged web pages, loading/transition screens, empty desktop, or routine OS dialogs."
     ),
     "quiet": (
         "REACTION POLICY (QUIET): ONLY set should_react=true for obvious errors/crashes, completed tasks/popups, "
@@ -455,38 +479,67 @@ class LocalVlmClient:
         ollama_url: str | None = None,
         model: str | None = None,
         fast_mode: bool = False,
+        scene_type: str = "",
+        ocr_excerpt: str = "",
+        num_predict_override: int | None = None,
+        summary_max_chars: int = 150,
     ) -> tuple[dict[str, Any], float]:
         prompts = normalize_vlm_prompts(vlm_prompts)
         sens_rules = prompts["sensitivity_rules"]
         sens_key = sensitivity if sensitivity in sens_rules else "balanced"
+        is_game_mode = scene_type == "game_atlas" or bool(atlas_prompt_block.strip())
         system_prompt = f"{prompts['proactive_system_prompt']}\n{sens_rules[sens_key]}"
         if focus_prompt.strip():
             system_prompt = f"{system_prompt}\nAPP-SPECIFIC FOCUS RULE: {focus_prompt.strip()}"
         if atlas_prompt_block.strip():
             system_prompt = f"{system_prompt}\n{atlas_prompt_block.strip()}"
+        if is_game_mode:
+            system_prompt = (
+                f"{system_prompt}\n"
+                "GAME SCENE CLASSIFICATION: Also set game_scene_mode "
+                "(boss_fight|combat|story_dialogue|cutscene|gacha_menu|exploration|driving|loading|menu|other) "
+                "and tension (low|mid|high). For loading screens or static menus, set should_react=false and tension='low'."
+            )
         few_shot_msgs = (
             []
             if fast_mode
             else self._build_generic_few_shot_messages(few_shot_samples, app_identity or app_title, proactive=True)
         )
+        effective_summary_cap = max(80, min(280, int(summary_max_chars or (90 if fast_mode else 150))))
+        ocr_clean = redact_sensitive_text(str(ocr_excerpt or "")).strip()[:550]
         user_text = (
             f"Identified App/Game: {app_identity or app_title or 'Unknown'}. "
             + (f"Process: {process_name}. " if process_name else "")
+            + (f"Scene category: {scene_type}. " if scene_type else "")
+            + (
+                f"VERIFIED ON-SCREEN OCR EXCERPT (cross-check exact error codes/titles/names; never invent missing text): {ocr_clean} "
+                if ocr_clean
+                else ""
+            )
             + f"Follow the {sens_key.upper()} reaction policy strictly."
             + (
-                " Return compact JSON: 2-3 short visible_evidence items, summary under 90 chars."
+                f" Return compact JSON: 2-4 concrete visible_evidence items, summary under {effective_summary_cap} chars."
                 if fast_mode
-                else (f" {prompts['proactive_user_suffix']}" if prompts["proactive_user_suffix"] else "")
+                else (
+                    f" Keep summary under {effective_summary_cap} chars. {prompts['proactive_user_suffix']}"
+                    if prompts["proactive_user_suffix"]
+                    else f" Keep summary under {effective_summary_cap} chars."
+                )
             )
+        )
+        effective_num_predict = (
+            max(120, int(num_predict_override))
+            if num_predict_override is not None and int(num_predict_override) > 0
+            else (220 if fast_mode else None)
         )
         parsed, ms = self._call_ollama(
             system_prompt=system_prompt,
             user_text=user_text,
             img_b64=img_b64,
-            schema=PROACTIVE_SCHEMA,
+            schema=GAME_PROACTIVE_SCHEMA if is_game_mode else PROACTIVE_SCHEMA,
             few_shot_messages=few_shot_msgs or None,
-            num_predict_override=200 if fast_mode else None,
-            num_ctx_override=2048 if fast_mode else None,
+            num_predict_override=effective_num_predict,
+            num_ctx_override=2048 if (fast_mode and not ocr_clean) else None,
             ollama_url_override=ollama_url,
             model_override=model,
         )
@@ -516,8 +569,20 @@ class LocalVlmClient:
             if len(merged_kw) >= 5:
                 break
         parsed["keywords"] = merged_kw
-        # In chatty mode, if the VLM found concrete visible_evidence & summary, default to reacting
-        if sens_key == "chatty" and parsed["visible_evidence"] and parsed["summary"]:
+        if is_game_mode:
+            raw_gsm = str(parsed.get("game_scene_mode") or "other").strip().lower()
+            parsed["game_scene_mode"] = raw_gsm if raw_gsm in GAME_SCENE_MODES else "other"
+            raw_ten = str(parsed.get("tension") or "mid").strip().lower()
+            parsed["tension"] = raw_ten if raw_ten in SCENE_TENSIONS else "mid"
+            if parsed["game_scene_mode"] == "loading":
+                parsed["should_react"] = False
+        # In chatty mode, if the VLM found concrete visible_evidence & summary, default to reacting (except loading)
+        if (
+            sens_key == "chatty"
+            and parsed["visible_evidence"]
+            and parsed["summary"]
+            and parsed.get("game_scene_mode") != "loading"
+        ):
             parsed["should_react"] = True
         return parsed, ms
 

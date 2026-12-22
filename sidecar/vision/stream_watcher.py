@@ -12,8 +12,10 @@ from typing import Any, Callable
 import cv2
 import numpy as np
 
+from vision.error_detector import detect_error_signal, extract_scene_ocr
 from vision.game_atlas import summarize_atlas_for_log
 from vision.privacy import evaluate_noise_window, evaluate_privacy
+from vision.scene_classifier import build_scene_fingerprint, classify_scene
 from vision.vision_pipeline import run_generic_analysis_pipeline, run_wow_analysis_pipeline
 from vision.wow_bridge import decode_wow_bridge, detect_bridge_fast_trigger
 from vision.wow_vision import detect_wow_version
@@ -52,6 +54,9 @@ def get_default_stream_config() -> dict[str, Any]:
         "hires_source": "trigger_frame",  # trigger_frame | fresh_capture
         "wow_only": False,
         "sensitivity": "balanced",
+        "non_game_ocr_enabled": True,
+        "non_game_ocr_min_interval_sec": 4.0,
+        "min_cross_scene_gap_sec": 25,
     }
 
 
@@ -109,6 +114,13 @@ def sanitize_stream_config(raw: Any) -> dict[str, Any]:
         "hires_source": hires_source,
         "wow_only": bool(raw.get("wow_only", False)),
         "sensitivity": sensitivity,
+        "non_game_ocr_enabled": bool(raw.get("non_game_ocr_enabled", base["non_game_ocr_enabled"])),
+        "non_game_ocr_min_interval_sec": round(
+            _num("non_game_ocr_min_interval_sec", base["non_game_ocr_min_interval_sec"], 1.5, 30.0), 1
+        ),
+        "min_cross_scene_gap_sec": int(
+            round(_num("min_cross_scene_gap_sec", base["min_cross_scene_gap_sec"], 5.0, 180.0))
+        ),
     }
 
 
@@ -355,6 +367,14 @@ class StreamWatcher:
         self._last_fg_process: str = ""
         self._last_was_settling: bool = False
         self._last_scout_jpeg: bytes | None = None
+        self._last_trigger_by_scene: dict[str, float] = {}
+        self._scene_fingerprints: dict[str, float] = {}
+        self._scene_dwell_key: str = ""
+        self._scene_dwell_since: float = 0.0
+        self._scene_scroll_seen: bool = False
+        self._last_ocr_scan_at: float = 0.0
+        self._last_error_bypass_at: float = 0.0
+        self._prev_atlas_summary: dict[str, Any] | None = None
 
         self._stats: dict[str, Any] = {
             "ticks": 0,
@@ -584,6 +604,34 @@ class StreamWatcher:
             win_key = f"{decision.foreground_process}|{decision.foreground_title}"
             now_ts = time.time()
 
+            # Prune expired dedup fingerprints
+            if self._scene_fingerprints:
+                self._scene_fingerprints = {
+                    fp: exp for fp, exp in self._scene_fingerprints.items() if exp > now_ts
+                }
+
+            scene_policy = classify_scene(
+                decision.foreground_process,
+                decision.foreground_title,
+                decision.foreground_exe_path,
+                wow_version=wow_version,
+                atlas_matched=atlas_matched,
+            )
+            scene_dwell_fp = build_scene_fingerprint(
+                scene_policy.scene_type,
+                decision.foreground_process,
+                decision.foreground_title,
+            )
+            if not is_game_foreground:
+                if scene_dwell_fp != self._scene_dwell_key:
+                    self._scene_dwell_key = scene_dwell_fp
+                    self._scene_dwell_since = now_ts
+                    self._scene_scroll_seen = False
+            else:
+                self._scene_dwell_key = ""
+                self._scene_dwell_since = 0.0
+                self._scene_scroll_seen = False
+
             # Window-switch settle/debounce: wait settle_sec after Alt-Tab/focus switch before capturing!
             settle_sec = float(cfg.get("settle_sec", 1.8))
             if win_key != self._last_window_key:
@@ -608,21 +656,54 @@ class StreamWatcher:
                 window_switched = False
                 self._pending_switch_key = ""
 
-            # Pre-capture fast cooldown skip for ALL non-WoW apps (0 DXGI grab & 0 DINOv2 scan during cooldown!)
+            # Pre-capture fast cooldown / dedup skip:
+            # - Non-WoW games keep global cooldown protection (0 DXGI/DINOv2 during cooldown).
+            # - Non-game apps use scene-level cooldown & dedup, while terminal/IDE allow OCR error fast-path even during cooldown!
             eff_cooldown = self._effective_cooldown_sec(cfg, overrides)
             in_cooldown = self._last_trigger_at > 0 and (now_ts - self._last_trigger_at) < eff_cooldown
             self._last_in_cooldown = bool(in_cooldown)
+            non_game_ocr_enabled = bool(cfg.get("non_game_ocr_enabled", True))
+            min_cross_scene_gap = float(cfg.get("min_cross_scene_gap_sec", 25))
+            last_scene_trigger = self._last_trigger_by_scene.get(scene_policy.scene_type, 0.0)
+            scene_in_cooldown = last_scene_trigger > 0 and (now_ts - last_scene_trigger) < float(scene_policy.cooldown_sec)
+            cross_scene_blocked = self._last_trigger_at > 0 and (now_ts - self._last_trigger_at) < min_cross_scene_gap
+            dwell_elapsed = max(0.0, now_ts - self._scene_dwell_since) if self._scene_dwell_since > 0 else 0.0
+            can_check_error_bypass = (
+                (not is_game_foreground)
+                and scene_policy.allow_error_bypass
+                and scene_policy.enable_ocr
+                and non_game_ocr_enabled
+            )
+
             if (
                 not wow_version
                 and not force_scout
                 and not force_stage2
-                and in_cooldown
             ):
-                with self._lock:
-                    self._stats["skipped_cooldown"] += 1
-                    self._stats["last_app"] = decision.foreground_title[:80]
-                    self._stats["last_skip_reason"] = "cooldown"
-                return {"ok": True, "stage": "skipped_cooldown"}
+                if atlas_matched and in_cooldown:
+                    with self._lock:
+                        self._stats["skipped_cooldown"] += 1
+                        self._stats["last_app"] = decision.foreground_title[:80]
+                        self._stats["last_skip_reason"] = "cooldown"
+                    return {"ok": True, "stage": "skipped_cooldown"}
+                if not is_game_foreground and not can_check_error_bypass:
+                    if scene_dwell_fp in self._scene_fingerprints:
+                        with self._lock:
+                            self._stats["skipped_static"] += 1
+                            self._stats["last_app"] = decision.foreground_title[:80]
+                            self._stats["last_skip_reason"] = f"dup_scene:{scene_policy.scene_type}"
+                        return {"ok": True, "stage": "skipped_duplicate_scene", "scene_type": scene_policy.scene_type}
+                    if scene_in_cooldown or cross_scene_blocked:
+                        with self._lock:
+                            self._stats["skipped_cooldown"] += 1
+                            self._stats["last_app"] = decision.foreground_title[:80]
+                            self._stats["last_skip_reason"] = f"cooldown:{scene_policy.scene_type}"
+                        return {"ok": True, "stage": "skipped_cooldown", "scene_type": scene_policy.scene_type}
+                    if (not scene_policy.require_change_after_dwell) and dwell_elapsed < scene_policy.dwell_sec:
+                        with self._lock:
+                            self._stats["last_app"] = decision.foreground_title[:80]
+                            self._stats["last_skip_reason"] = f"dwell:{scene_policy.scene_type}"
+                        return {"ok": True, "stage": "skipped_dwell", "scene_type": scene_policy.scene_type}
 
             # Stage 0: Zero-copy DXGI view in RAM (~1-3ms, no 33MB full-frame copy!)
             captured_at_ms = int(now_ts * 1000)
@@ -659,6 +740,7 @@ class StreamWatcher:
             # 0.05ms GeminiPetBridge decode & instant event fast-trigger (death/OT/tank-lost-aggro/boss/loot/zone!)
             ot_cooldown_sec = float(cfg.get("wow_ot_cooldown_sec", BRIDGE_OT_COOLDOWN_SEC))
             ot_min_group = int(cfg.get("wow_ot_min_group", BRIDGE_OT_MIN_GROUP))
+            prev_bridge_snapshot = self._prev_wow_bridge
             curr_bridge = decode_wow_bridge(raw_bgr) if wow_version else None
             bridge_fast_evt: tuple[str, str, bool] | None = None
             if curr_bridge:
@@ -684,6 +766,44 @@ class StreamWatcher:
 
             self._prev_thumb_gray = gray
             self._prev_roi_grays = curr_roi_grays
+
+            # Track scrolling / content progress for reading_docs dwell gate
+            if (not is_game_foreground) and (not window_switched) and global_diff >= 1.2:
+                self._scene_scroll_seen = True
+
+            # Non-game WinRT OCR error fast-path (terminal / coding_ide only, zero VRAM, throttled)
+            scene_ocr_excerpt = ""
+            error_signal: dict[str, Any] | None = None
+            error_bypass = False
+            active_scene_fp = "" if is_game_foreground else scene_dwell_fp
+            ocr_min_interval = float(cfg.get("non_game_ocr_min_interval_sec", 4.0))
+            if (
+                can_check_error_bypass
+                and (force_scout or force_stage2 or window_switched or global_diff >= 0.8)
+                and (force_scout or force_stage2 or (now_ts - self._last_ocr_scan_at) >= ocr_min_interval)
+            ):
+                self._last_ocr_scan_at = now_ts
+                scene_ocr_excerpt, _ = extract_scene_ocr(
+                    ctx.ocr_engine,
+                    raw_bgr,
+                    scene_policy.scene_type,
+                    max_chars=600,
+                )
+                if scene_ocr_excerpt:
+                    error_signal = detect_error_signal(scene_ocr_excerpt)
+                    if error_signal:
+                        err_fp = build_scene_fingerprint(
+                            scene_policy.scene_type,
+                            decision.foreground_process,
+                            decision.foreground_title,
+                            error_sig=str(error_signal.get("signature") or ""),
+                        )
+                        if err_fp not in self._scene_fingerprints and (now_ts - self._last_error_bypass_at) >= 8.0:
+                            error_bypass = True
+                            active_scene_fp = err_fp
+                            bypass_cooldown = True
+                        else:
+                            error_signal = None
 
             pipeline_mode = str(cfg.get("pipeline_mode") or "single_pass")
             # Keep 3-frame rolling temporal buffer only when two_stage strip mode is active
@@ -711,11 +831,51 @@ class StreamWatcher:
                 except Exception as exc:
                     logger.warning("Background GameAtlas discovery error: %s", exc)
 
-            # Gate 1: Static screen skip (0 GPU LLM cost — unless Bridge detected a critical instant event!)
+            # Non-game scene-policy gates (quiet-by-default, dwell, scroll, dedup, cooldown)
+            sensitivity = str(overrides.get("sensitivity") or cfg.get("sensitivity") or "balanced")
+            if not is_game_foreground and not force_scout and not force_stage2 and not error_bypass:
+                if active_scene_fp and active_scene_fp in self._scene_fingerprints:
+                    with self._lock:
+                        self._stats["skipped_static"] += 1
+                        self._stats["last_skip_reason"] = f"dup_scene:{scene_policy.scene_type}"
+                    return {"ok": True, "stage": "skipped_duplicate_scene", "scene_type": scene_policy.scene_type}
+                if scene_in_cooldown or cross_scene_blocked:
+                    with self._lock:
+                        self._stats["skipped_cooldown"] += 1
+                        self._stats["last_skip_reason"] = f"cooldown:{scene_policy.scene_type}"
+                    return {"ok": True, "stage": "skipped_cooldown", "scene_type": scene_policy.scene_type}
+                if scene_policy.quiet_by_default and sensitivity != "chatty":
+                    # Terminal/IDE/Chat stay quiet during routine work (coding_ide allows a gentle check-in after >=20 real mins)
+                    allow_long_session_checkin = scene_policy.scene_type == "coding_ide" and dwell_elapsed >= 1200.0
+                    if not allow_long_session_checkin:
+                        with self._lock:
+                            self._stats["skipped_static"] += 1
+                            self._stats["last_skip_reason"] = f"quiet_scene:{scene_policy.scene_type}"
+                        return {"ok": True, "stage": "skipped_quiet_scene", "scene_type": scene_policy.scene_type}
+                if dwell_elapsed < scene_policy.dwell_sec:
+                    with self._lock:
+                        self._stats["last_skip_reason"] = f"dwell:{scene_policy.scene_type}"
+                    return {"ok": True, "stage": "skipped_dwell", "scene_type": scene_policy.scene_type}
+                if scene_policy.require_change_after_dwell and not self._scene_scroll_seen:
+                    with self._lock:
+                        self._stats["skipped_static"] += 1
+                        self._stats["last_skip_reason"] = f"await_scroll:{scene_policy.scene_type}"
+                    return {"ok": True, "stage": "skipped_await_scroll", "scene_type": scene_policy.scene_type}
+
+            # Gate 1: Static screen skip (0 GPU LLM cost — unless Bridge/error detected or non-game dwell just matured!)
+            non_game_dwell_ready = (
+                (not is_game_foreground)
+                and (not scene_policy.quiet_by_default or dwell_elapsed >= 1200.0)
+                and dwell_elapsed >= scene_policy.dwell_sec
+                and (not scene_policy.require_change_after_dwell or self._scene_scroll_seen)
+                and (active_scene_fp not in self._scene_fingerprints)
+            )
             if (
                 not force_scout
                 and not window_switched
                 and bridge_fast_evt is None
+                and not error_bypass
+                and not non_game_dwell_ready
                 and global_diff < float(cfg["diff_threshold"])
                 and roi_diff < float(cfg["roi_diff_threshold"])
             ):
@@ -730,18 +890,34 @@ class StreamWatcher:
             is_spike = (
                 (window_switched and win_key != self._last_evaluated_win_key)
                 or bridge_fast_evt is not None
+                or error_bypass
+                or non_game_dwell_ready
                 or (bool(ver_rois) and roi_diff >= max(8.0, float(cfg["roi_diff_threshold"]) * 3.0))
                 or (not is_game_foreground and global_diff >= max(16.0, float(cfg["diff_threshold"]) * 7.0))
             )
             if not force_scout and not is_spike and self._last_scout_at > 0 and (now_ts - self._last_scout_at) < effective_interval:
                 return {"ok": True, "stage": "interval_wait"}
 
-            # Gate 2: Cooldown check (Player Death / OT event BYPASSES cooldown immediately!)
-            if not force_scout and not bypass_cooldown and in_cooldown:
+            # Gate 2: Cooldown check (Player Death / OT / non-game error_crash BYPASSES cooldown immediately!)
+            if is_game_foreground and not force_scout and not bypass_cooldown and in_cooldown:
                 with self._lock:
                     self._stats["skipped_cooldown"] += 1
                     self._stats["last_skip_reason"] = "cooldown"
                 return {"ok": True, "stage": "skipped_cooldown"}
+
+            # On-demand OCR for reading_docs / shopping_compare right before VLM (saves CPU while waiting for dwell)
+            if (
+                not is_game_foreground
+                and not scene_ocr_excerpt
+                and scene_policy.enable_ocr
+                and non_game_ocr_enabled
+            ):
+                scene_ocr_excerpt, _ = extract_scene_ocr(
+                    ctx.ocr_engine,
+                    raw_bgr,
+                    scene_policy.scene_type,
+                    max_chars=600,
+                )
 
             # Copy frame only now that we're actually going to run VLM inference
             raw_bgr_copy = raw_bgr.copy()
@@ -762,7 +938,6 @@ class StreamWatcher:
                 if app_hint and app_hint.display_name and decision.foreground_process
                 else (app_hint.display_name if app_hint and app_hint.display_name else decision.foreground_app_identity)
             )
-            sensitivity = str(overrides.get("sensitivity") or cfg.get("sensitivity") or "balanced")
             ollama_url = str(overrides.get("ollama_url") or "") or None
             model_name = str(overrides.get("model") or "") or None
 
@@ -776,6 +951,14 @@ class StreamWatcher:
                         "event_type": bridge_fast_evt[0],
                         "reason": bridge_fast_evt[1],
                         "bypass_cooldown": bypass_cooldown,
+                    }
+                elif error_bypass and error_signal is not None:
+                    used_mode = "ocr_error_fast"
+                    scout_res = {
+                        "trigger": True,
+                        "event_type": "error_crash",
+                        "reason": f"偵測報錯：{str(error_signal.get('matched_token') or 'error')[:16]}",
+                        "bypass_cooldown": True,
                     }
                 else:
                     used_mode = "single_pass"
@@ -791,7 +974,7 @@ class StreamWatcher:
                 hires_base_b64 = ""
                 hires_w, hires_h = int(raw_bgr_copy.shape[1]), int(raw_bgr_copy.shape[0])
                 sw, sh = resolve_proactive_dims(cfg, overrides, ctx.settings.capture, fast_mode=True)
-                fast_proactive_flag = True
+                fast_proactive_flag = not (error_bypass or scene_policy.scene_type in ("reading_docs", "shopping_compare"))
             else:
                 fast_proactive_flag = False
                 # Legacy Stage 1: Build low-res single frame OR 3-frame temporal strip
@@ -895,6 +1078,9 @@ class StreamWatcher:
             t_hi = time.perf_counter()
 
             target_w, target_h = resolve_proactive_dims(cfg, overrides, ctx.settings.capture, fast_mode=fast_proactive_flag)
+            if not is_game_foreground and (error_bypass or scene_policy.scene_type in ("terminal", "coding_ide", "reading_docs", "shopping_compare")):
+                target_w = max(target_w, scene_policy.vlm_max_width)
+                target_h = max(target_h, scene_policy.vlm_max_height)
             target_q = max(85, ctx.settings.capture.jpeg_quality) if target_w >= 1280 else (80 if fast_proactive_flag else ctx.settings.capture.jpeg_quality)
 
             use_wow = bool(wow_version and wow_profile and wow_profile.get("enabled", True))
@@ -974,6 +1160,10 @@ class StreamWatcher:
                     model=model_name,
                     harvest_stage_b=True,
                     fast_proactive=fast_proactive_flag,
+                    scene_type=scene_policy.scene_type,
+                    ocr_excerpt=scene_ocr_excerpt,
+                    vlm_num_predict=scene_policy.vlm_num_predict if not is_game_foreground else None,
+                    summary_max_chars=scene_policy.summary_max_chars,
                 )
 
             parsed = pipe["parsed"]
@@ -1004,11 +1194,37 @@ class StreamWatcher:
                     self._stats["last_skip_reason"] = f"stale:{age_ms}ms"
 
             if should_react and final_summary:
-                self._last_trigger_at = time.time()
-                if bypass_cooldown:
+                now_done = time.time()
+                self._last_trigger_at = now_done
+                self._last_trigger_by_scene[scene_policy.scene_type] = now_done
+                if active_scene_fp and not is_game_foreground:
+                    self._scene_fingerprints[active_scene_fp] = now_done + float(scene_policy.fingerprint_ttl_sec)
+                if error_bypass:
+                    self._last_error_bypass_at = now_done
+                if bypass_cooldown and not error_bypass:
                     self._last_death_react_at = self._last_trigger_at
                 if str(scout_res.get("event_type") or "").strip().lower() in BRIDGE_OT_EVENTS:
                     self._last_ot_react_at = self._last_trigger_at
+
+            state_delta_text = ""
+            if use_wow and curr_bridge:
+                try:
+                    from vision.wow_bridge import build_bridge_state_delta
+                    state_delta_text = build_bridge_state_delta(prev_bridge_snapshot, curr_bridge)
+                except Exception:
+                    state_delta_text = ""
+            elif atlas_res and atlas_res.get("ok"):
+                try:
+                    from vision.game_atlas import build_atlas_state_delta
+                    state_delta_text = build_atlas_state_delta(self._prev_atlas_summary, atlas_res)
+                    self._prev_atlas_summary = {
+                        "game_id": atlas_res.get("game_id", ""),
+                        "active_character": atlas_res.get("active_character"),
+                        "other_entities": atlas_res.get("other_entities") or [],
+                        "ocr_texts": atlas_res.get("ocr_texts") or {},
+                    }
+                except Exception:
+                    state_delta_text = ""
 
             event_payload: dict[str, Any] = {
                 "ok": True,
@@ -1017,6 +1233,12 @@ class StreamWatcher:
                 "bypass_cooldown": bypass_cooldown,
                 "captured_at_ms": captured_at_ms,
                 "frame_age_ms": age_ms,
+                "scene_type": scene_policy.scene_type,
+                "scene_fingerprint": active_scene_fp,
+                "ocr_excerpt": scene_ocr_excerpt[:600] if scene_ocr_excerpt else "",
+                "state_delta": state_delta_text[:200] if state_delta_text else "",
+                "game_scene_mode": str(parsed.get("game_scene_mode") or ""),
+                "tension": str(parsed.get("tension") or ""),
                 "scout_event": scout_res.get("event_type", "interesting_moment"),
                 "scout_reason": scout_res.get("reason", ""),
                 "scout_mode": used_mode,

@@ -815,6 +815,80 @@ def bridge_to_prompt_block(bridge: dict[str, Any] | None) -> str:
     return "\n".join(lines)
 
 
+def build_bridge_state_delta(
+    prev_bridge: dict[str, Any] | None,
+    curr_bridge: dict[str, Any] | None,
+) -> str:
+    """Build a concise deterministic Traditional Chinese delta string from prev -> curr WoW Bridge telemetry."""
+    if not curr_bridge or not curr_bridge.get("ok") or not prev_bridge or not prev_bridge.get("ok"):
+        return ""
+
+    changes: list[str] = []
+    cp = curr_bridge.get("player") or {}
+    pp = prev_bridge.get("player") or {}
+    ct = curr_bridge.get("target") or {}
+    pt = prev_bridge.get("target") or {}
+
+    old_zone = str(prev_bridge.get("zone_name") or "").strip()
+    new_zone = str(curr_bridge.get("zone_name") or "").strip()
+    if old_zone and new_zone and old_zone != new_zone:
+        changes.append(f"地區切換：{old_zone} → {new_zone}")
+
+    if cp.get("is_dead") and not pp.get("is_dead"):
+        changes.append("主人剛剛陣亡")
+    elif not cp.get("is_dead") and pp.get("is_dead"):
+        changes.append("主人已復活")
+    else:
+        old_hp = int(pp.get("hp_pct", -1))
+        new_hp = int(cp.get("hp_pct", -1))
+        if old_hp >= 0 and new_hp >= 0 and abs(new_hp - old_hp) >= 25:
+            if new_hp > old_hp and old_hp <= 45 and new_hp >= 75:
+                changes.append(f"主人血量 {old_hp}% → {new_hp}%（已拉返穩）")
+            elif new_hp < old_hp and new_hp <= 40:
+                changes.append(f"主人血量驟降 {old_hp}% → {new_hp}%")
+            else:
+                changes.append(f"主人血量 {old_hp}% → {new_hp}%")
+
+    old_tname = str(pt.get("name") or "").strip()
+    new_tname = str(ct.get("name") or "").strip()
+    new_tkind = str(ct.get("kind") or "")
+    old_thp = int(pt.get("hp_pct", -1))
+    new_thp = int(ct.get("hp_pct", -1))
+    if ct.get("exists") and new_tname and new_tkind in ("boss", "elite", "rare"):
+        if new_tname != old_tname:
+            hp_note = f" ({new_thp}%)" if new_thp >= 0 else ""
+            changes.append(f"新目標：{new_tname}{hp_note}")
+        elif old_thp >= 0 and new_thp >= 0:
+            if old_thp >= 20 and 0 < new_thp < 20:
+                changes.append(f"{new_tname} 血量 {old_thp}% → {new_thp}%（進入斬殺期）")
+            elif abs(old_thp - new_thp) >= 30:
+                changes.append(f"{new_tname} 血量 {old_thp}% → {new_thp}%")
+
+    old_combat = bool(prev_bridge.get("in_combat", False))
+    new_combat = bool(curr_bridge.get("in_combat", False))
+    if old_combat and not new_combat and not cp.get("is_dead"):
+        changes.append("剛脫離戰鬥")
+
+    old_pdead = int(prev_bridge.get("party_dead_count", 0) or 0)
+    new_pdead = int(curr_bridge.get("party_dead_count", 0) or 0)
+    if new_pdead > old_pdead and new_pdead > 0:
+        changes.append(f"隊友陣亡增至 {new_pdead} 人")
+
+    old_grp = int(prev_bridge.get("group_count", 0) or 0)
+    new_grp = int(curr_bridge.get("group_count", 0) or 0)
+    if old_grp <= 1 and new_grp >= 2:
+        changes.append(f"加入 {new_grp} 人隊伍")
+
+    old_loot = int(prev_bridge.get("loot_quality", 0) or 0)
+    new_loot = int(curr_bridge.get("loot_quality", 0) or 0)
+    if new_loot >= 3 and new_loot != old_loot and curr_bridge.get("loot_label_zh"):
+        changes.append(f"剛剛掉落 {curr_bridge['loot_label_zh']}")
+
+    if not changes:
+        return ""
+    return "；".join(changes)[:180]
+
+
 def detect_bridge_fast_trigger(
     prev_bridge: dict[str, Any] | None,
     curr_bridge: dict[str, Any] | None,

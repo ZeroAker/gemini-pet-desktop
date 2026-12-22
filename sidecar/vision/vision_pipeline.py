@@ -143,6 +143,8 @@ def run_wow_analysis_pipeline(
             "summary": inst_summary,
             "keywords": inst_kw,
             "mood_hint": wow_state.get("mood_hint") or raw_inst["mood_hint"],
+            "game_scene_mode": str(wow_state.get("game_scene_mode") or "combat"),
+            "tension": str(wow_state.get("tension") or "high"),
             "should_react": True,
         }
         return {
@@ -250,6 +252,10 @@ def run_generic_analysis_pipeline(
     fast_proactive: bool = False,
     overview_max_width: int | None = None,
     overview_max_height: int | None = None,
+    scene_type: str = "",
+    ocr_excerpt: str = "",
+    vlm_num_predict: int | None = None,
+    summary_max_chars: int = 150,
 ) -> dict[str, Any]:
     """Unified generic game/app vision pipeline (GameAtlas + Dynamic Few-Shot + Local VLM)."""
     frame_id = ctx.store_cached_frame(
@@ -292,6 +298,17 @@ def run_generic_analysis_pipeline(
     atlas_prompt = str(atlas_res.get("prompt_block") or "") if atlas_res else ""
 
     if proactive:
+        effective_num_predict = vlm_num_predict
+        effective_summary_cap = summary_max_chars
+        if atlas_res and atlas_res.get("ok"):
+            boss_count = sum(
+                1
+                for e in (atlas_res.get("other_entities") or [])
+                if e.get("category") == "boss" or str(e.get("slot") or "").startswith("BOSS")
+            )
+            if boss_count >= 1:
+                effective_num_predict = max(int(effective_num_predict or 0), 340)
+                effective_summary_cap = max(int(effective_summary_cap or 0), 180)
         parsed, vlm_ms = ctx.vlm.analyze_proactive(
             base_jpeg_b64,
             foreground_title,
@@ -306,6 +323,10 @@ def run_generic_analysis_pipeline(
             ollama_url=ollama_url,
             model=model,
             fast_mode=fast_proactive,
+            scene_type=scene_type,
+            ocr_excerpt=ocr_excerpt,
+            num_predict_override=effective_num_predict,
+            summary_max_chars=effective_summary_cap,
         )
     else:
         parsed, vlm_ms = ctx.vlm.analyze_capture(

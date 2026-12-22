@@ -110,3 +110,42 @@ app_hints:
     focus_prompt: >
       Focus on the exact video title, creator/channel, and what is happening in the video player.
       Ignore browser tabs, address bar, or sidebar layout.
+
+  - match_process: ["code.exe", "cursor.exe", "windsurf.exe"]
+    display_name: "Code IDE"
+    tags: ["coding", "ide"]
+    focus_prompt: >
+      Focus ONLY on meaningful anomalies or major task context: visible terminal/problems errors,
+      build or test failures, exception tracebacks, or key dialog prompts.
+      Ignore routine code editing, file explorer sidebars, and generic editor chrome.
+
+  - match_process: ["windowsterminal.exe", "powershell.exe", "pwsh.exe", "cmd.exe"]
+    display_name: "Windows Terminal"
+    tags: ["terminal", "cli"]
+    focus_prompt: >
+      Focus on the command outcome, exact error codes, exception names, package names, or build/test failures.
+      Ignore prompt prefixes, shell banners, and routine directory listings.
+
+  - match_process: ["chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "arc.exe"]
+    match_title: ["bilibili", "嗶哩嗶哩", "twitch"]
+    display_name: "影片／直播"
+    tags: ["video", "stream"]
+    focus_prompt: >
+      Focus on the video or stream title, creator/streamer name, and main visual content in the player.
+      Ignore browser chrome, danmaku clutter, or sidebar recommendations.
+
+  - match_process: ["chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "arc.exe"]
+    match_title: ["github", "stackoverflow", "stack overflow", "mdn", "docs", "documentation", "arxiv", ".pdf"]
+    display_name: "技術文件／文章"
+    tags: ["docs", "reading"]
+    focus_prompt: >
+      Focus on the repo/article title, technical problem, key section heading, or main conclusion visible.
+      Ignore navigation bars, footers, and generic page layout.
+
+  - match_process: ["chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "arc.exe"]
+    match_title: ["amazon", "price.com", "hktvmall", "淘寶", "taobao", "hkepc", "評測", "開箱", "格價"]
+    display_name: "商品／格價評測"
+    tags: ["shopping", "review"]
+    focus_prompt: >
+      Focus on the exact product model/brand, listed price, key specs, or review verdict shown on screen.
+      Ignore ads, cart icons, and generic store navigation.

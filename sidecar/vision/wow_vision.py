@@ -227,6 +227,58 @@ def sanitize_wow_profile(raw: Any) -> dict[str, Any]:
     }
 
 
+def derive_wow_pacing(state: dict[str, Any]) -> tuple[str, str]:
+    """Deterministically derive (game_scene_mode, tension) from reconciled WoW state."""
+    sm = str(state.get("scene_mode") or "other").strip().lower()
+    ps = state.get("player_self") if isinstance(state.get("player_self"), dict) else {}
+    te = state.get("target_entity") if isinstance(state.get("target_entity"), dict) else {}
+    t_kind = str(te.get("kind") or "none").strip().lower()
+    hp = int(ps.get("hp_pct", -1)) if isinstance(ps.get("hp_pct"), (int, float)) else -1
+    t_hp = int(te.get("hp_pct", -1)) if isinstance(te.get("hp_pct"), (int, float)) else -1
+
+    if sm == "loading_or_charselect":
+        return "loading", "low"
+    if sm == "dead_ghost" or ps.get("status") == "dead_ghost":
+        return ("boss_fight" if t_kind == "boss" else "combat"), "high"
+    if sm in ("menu_bag", "auction_house"):
+        return "menu", "low"
+    if sm in ("city_idle", "open_world_travel"):
+        return "exploration", "low"
+    if sm == "loot_roll":
+        return "combat", "mid"
+
+    is_boss = t_kind == "boss"
+    game_mode = "boss_fight" if is_boss else ("combat" if sm in ("combat", "dungeon_raid") else "other")
+    is_high = (
+        ps.get("status") == "low_hp"
+        or (0 <= hp <= 35)
+        or bool(te.get("tank_lost_aggro"))
+        or (
+            bool(te.get("targeting_player"))
+            and str(ps.get("role") or "") != "tank"
+            and state.get("group_mode") in ("party_5", "raid")
+        )
+        or (is_boss and 0 < t_hp <= 25)
+    )
+    if is_high:
+        return game_mode, "high"
+    if sm in ("combat", "dungeon_raid"):
+        return game_mode, "mid"
+    return game_mode, "low"
+
+
+_PLAIN_BG_VISUAL_RE = re.compile(r"^(?:角色)?(?:站立|企喺|處於|停留)(?:在|喺)?[^，。]{0,12}(?:前面|附近|旁邊)?[。.]?$")
+
+
+def _should_fuse_visual_scene(summary: str, visual_scene: str) -> bool:
+    vs = (visual_scene or "").strip()
+    if len(vs) < 8 or _PLAIN_BG_VISUAL_RE.match(vs):
+        return False
+    if vs[:10] in summary:
+        return False
+    return len(summary) + len(vs) + 1 <= 215
+
+
 def sanitize_wow_structured_state(raw: Any) -> dict[str, Any]:
     src = raw if isinstance(raw, dict) else {}
     scene_mode = str(src.get("scene_mode") or "other").strip().lower()
@@ -1545,9 +1597,13 @@ def reconcile_wow_output(
     summary = state["summary"]
     if not summary:
         summary = "；".join(evidence)[:200]
-    elif visual_scene and visual_scene[:12] not in summary and len(summary) + len(visual_scene) <= 215:
-        summary = f"{summary}（畫面所見：{visual_scene}）"
+    elif _should_fuse_visual_scene(summary, visual_scene):
+        summary = f"{summary.rstrip('。；，')}，{visual_scene}"
     state["summary"] = summary
+
+    game_scene_mode, tension = derive_wow_pacing(state)
+    state["game_scene_mode"] = game_scene_mode
+    state["tension"] = tension
 
     # Build clean keywords
     kw_list: list[str] = ["wow", f"wow-{wow_version}"]
@@ -1904,6 +1960,26 @@ WOW_SYSTEM_PROMPT_BASE = (
 )
 
 
+WOW_DUAL_TRACK_SYSTEM_PROMPT = (
+    "You are a precision World of Warcraft (魔獸世界) dual-track visual observer for an AI desktop pet. "
+    "LANGUAGE RULE: Write visual_scene, highlight_event, and summary STRICTLY in Traditional Chinese (繁體中文). "
+    "NEVER use Simplified Chinese characters; keep exact in-game boss/mob/zone/character names and numbers literal.\n"
+    "DUAL-TRACK DIVISION OF LABOR (CRITICAL):\n"
+    "1) GeminiPetBridge ALREADY supplies 100% exact Zone, Player HP%/Resource%, Group size, Target name/HP%/ToT, Loot, and M+ data. "
+    "DO NOT waste tokens re-reading player/target/zone unit frames or repeating raw HP%/Mana%/zone numbers in `visual_scene`.\n"
+    "2) Your PRIMARY VALUE is reporting what Bridge CANNOT see in the 3D world and open UI panels:\n"
+    "   - `visual_scene` (Traditional Chinese, 0-65 chars) STRICT PRIORITY ORDER:\n"
+    "     (a) Danger/wipe dynamics (ground red circles/fire/AoE, chaotic pulls, OT scramble) >\n"
+    "     (b) Burst spell effects / boss phase visuals >\n"
+    "     (c) Mount/flying/swimming/party formation >\n"
+    "     (d) Open UI panel key values (Auction House prices, Roll item quality, quest dialog choices, talent/bag/map panels) >\n"
+    "     (e) Scenery (if just plain static standing with nothing notable, leave `visual_scene` empty '' or ultra-brief!).\n"
+    "   - If a top '4K ZOOM' strip contains [DPS] or [ALERT], read concrete DPS rankings, loot rolls, or DBM alerts into `highlight_event`.\n"
+    "   - `summary` (Traditional Chinese, 1 natural concise sentence): Fuse the single most interesting Bridge fact + your `visual_scene` observation naturally (no robotic parentheses).\n"
+    "3) Determine `scene_mode` accurately from the screenshot. NEVER invent unreadable text or guess durations. Return ONLY valid JSON matching the schema."
+)
+
+
 def analyze_wow_frame(
     vlm_client: Any,
     img_b64: str,
@@ -1934,7 +2010,8 @@ def analyze_wow_frame(
         if isinstance(c, dict) and c.get("version") in ("all", wow_version)
     ]
 
-    sys_parts = [WOW_SYSTEM_PROMPT_BASE]
+    has_bridge = bool(bridge_info and bridge_info.get("ok"))
+    sys_parts = [WOW_DUAL_TRACK_SYSTEM_PROMPT if has_bridge else WOW_SYSTEM_PROMPT_BASE]
     if roster:
         roster_lines = [
             f"- {c.get('name')} ({c.get('class') or '未知職業'}{('/' + c['role']) if c.get('role') else ''})"
@@ -1962,15 +2039,6 @@ def analyze_wow_frame(
         b_block = bridge_to_prompt_block(bridge_info)
         if b_block:
             sys_parts.append(b_block)
-        sys_parts.append(
-            "BRIDGE + VISUAL DUAL-TRACK RULE (CRITICAL):\n"
-            "GeminiPetBridge ALREADY supplies 100% exact zone, HP%, resource%, group count, and target name/HP%. "
-            "Your PRIMARY VALUE is seeing the actual 3D game screen that Bridge CANNOT see!\n"
-            "- In `visual_scene` (Traditional Chinese, 15-65 chars): NEVER repeat HP%/resource%/zone numbers. "
-            "Report concrete visual facts from the screenshot: mount/flying/swimming/combat pose, visible mob pack size, "
-            "boss model/ground AoE/spell effects, architecture/scenery, or open UI panels (Auction House, bags, talent tree, map, quest dialog, loot roll).\n"
-            "- In `summary` (Traditional Chinese, 1 sentence): Fuse BOTH the Bridge context AND your `visual_scene` observation naturally."
-        )
     if party_info and int(party_info.get("count", -1)) >= 0 and not (bridge_info and bridge_info.get("ok")):
         p_cnt = int(party_info["count"])
         p_mode = str(party_info.get("group_mode") or "unknown")
@@ -2066,6 +2134,8 @@ def analyze_wow_frame(
         "summary": summary,
         "keywords": keywords,
         "mood_hint": wow_state["mood_hint"],
+        "game_scene_mode": str(wow_state.get("game_scene_mode") or "other"),
+        "tension": str(wow_state.get("tension") or "mid"),
     }
     if proactive:
         result["should_react"] = should_react

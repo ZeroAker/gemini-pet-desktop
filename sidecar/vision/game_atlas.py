@@ -2123,8 +2123,64 @@ def build_atlas_evidence_and_keywords(
     return evidence[:4], keywords[:6]
 
 
+_GENERIC_CHAR_ALIAS_RE = re.compile(
+    r"(?:紅髮貓耳少女|紅髮少女|貓耳少女|白髮少女|藍髮少女|金髮少女|黑髮少女|粉髮少女|未知角色|不明角色)"
+)
+_GENERIC_BOSS_ALIAS_RE = re.compile(r"(?:未知\s*boss|不明\s*boss|未知首領|不明首領)", re.IGNORECASE)
+
+
+def build_atlas_state_delta(
+    prev_atlas: dict[str, Any] | None,
+    curr_atlas: dict[str, Any] | None,
+) -> str:
+    """Build a concise deterministic Traditional Chinese delta string between consecutive GameAtlas frames."""
+    if not curr_atlas or not prev_atlas:
+        return ""
+    if str(prev_atlas.get("game_id") or "") != str(curr_atlas.get("game_id") or ""):
+        return ""
+
+    changes: list[str] = []
+
+    prev_char = (prev_atlas.get("active_character") or {}).get("name", "") if isinstance(prev_atlas.get("active_character"), dict) else ""
+    curr_char = (curr_atlas.get("active_character") or {}).get("name", "") if isinstance(curr_atlas.get("active_character"), dict) else ""
+    if prev_char and curr_char and prev_char != curr_char:
+        changes.append(f"切換角色：{prev_char} → {curr_char}")
+
+    def _boss_names(atlas_obj: dict[str, Any]) -> list[str]:
+        out: list[str] = []
+        for ent in atlas_obj.get("other_entities") or []:
+            if not isinstance(ent, dict):
+                continue
+            if ent.get("category") == "boss" or str(ent.get("slot") or "") in BOSS_SLOT_NAMES:
+                nm = str(ent.get("name") or "").strip()
+                if nm and nm not in out:
+                    out.append(nm)
+        return out
+
+    prev_bosses = _boss_names(prev_atlas)
+    curr_bosses = _boss_names(curr_atlas)
+    added_bosses = [b for b in curr_bosses if b not in prev_bosses]
+    removed_bosses = [b for b in prev_bosses if b not in curr_bosses]
+    if added_bosses:
+        if len(curr_bosses) >= 2:
+            changes.append(f"多 Boss 同場：{' ＋ '.join(curr_bosses[:4])}")
+        else:
+            changes.append(f"新登場 Boss：{'、'.join(added_bosses[:3])}")
+    elif removed_bosses and not curr_bosses:
+        changes.append(f"Boss 已離場：{'、'.join(removed_bosses[:3])}")
+
+    prev_zone = str((prev_atlas.get("ocr_texts") or {}).get("ZONE") or "").strip()
+    curr_zone = str((curr_atlas.get("ocr_texts") or {}).get("ZONE") or "").strip()
+    if prev_zone and curr_zone and prev_zone != curr_zone:
+        changes.append(f"場景變化：{prev_zone[:24]} → {curr_zone[:24]}")
+
+    if not changes:
+        return ""
+    return "；".join(changes)[:180]
+
+
 def merge_atlas_into_parsed(parsed: dict[str, Any], atlas_res: dict[str, Any] | None) -> dict[str, Any]:
-    """Merge verified Visual Atlas facts into VLM output while keeping active_char as background context."""
+    """Merge verified Visual Atlas facts into VLM output and protect summary from generic alias leakage."""
     if not atlas_res or not atlas_res.get("ok"):
         return parsed
 
@@ -2152,6 +2208,35 @@ def merge_atlas_into_parsed(parsed: dict[str, Any], atlas_res: dict[str, Any] | 
         if len(merged_kw) >= 5:
             break
     parsed["keywords"] = merged_kw
+
+    # Protect summary from generic appearance aliases and ensure high-confidence Boss names aren't dropped
+    summary = str(parsed.get("summary") or "").strip()
+    if summary:
+        active_char = atlas_res.get("active_character")
+        if isinstance(active_char, dict) and active_char.get("name") and float(active_char.get("score") or 0.0) >= 0.72:
+            char_name = str(active_char["name"]).strip()
+            if char_name and _GENERIC_CHAR_ALIAS_RE.search(summary) and char_name not in summary:
+                summary = _GENERIC_CHAR_ALIAS_RE.sub(char_name, summary)
+
+        boss_ents = [
+            e
+            for e in (atlas_res.get("other_entities") or [])
+            if isinstance(e, dict)
+            and (e.get("category") == "boss" or str(e.get("slot") or "") in BOSS_SLOT_NAMES)
+            and str(e.get("name") or "").strip()
+            and float(e.get("score") or 0.0) >= 0.72
+        ]
+        if boss_ents:
+            boss_names = [str(b["name"]).strip() for b in boss_ents[:4]]
+            joined_bosses = " ＋ ".join(boss_names)
+            if _GENERIC_BOSS_ALIAS_RE.search(summary):
+                summary = _GENERIC_BOSS_ALIAS_RE.sub(joined_bosses, summary)
+            missing_bosses = [nm for nm in boss_names if nm not in summary]
+            if missing_bosses and len(summary) + len(joined_bosses) + 4 <= 220:
+                prefix = f"[{joined_bosses}] " if len(boss_names) >= 2 else f"[{missing_bosses[0]}] "
+                summary = prefix + summary
+        parsed["summary"] = summary
+
     return parsed
 
 
