@@ -191,6 +191,18 @@ function buildSettingsHtml(initialSettings, defaults) {
           <button type="button" class="preset-btn" data-val="1.4">140% 大型</button>
         </div>
       </div>
+
+      <div class="section no-drag">
+        <div class="section-top">
+          <span class="section-title">👀 Live2D 滑鼠視線追蹤</span>
+          <span class="value-badge" id="gazeVal">全局追蹤</span>
+        </div>
+        <div class="presets" id="gazePresets">
+          <button type="button" class="preset-btn" data-gaze="global">🌐 全局追蹤</button>
+          <button type="button" class="preset-btn" data-gaze="hover">🐾 視窗內</button>
+          <button type="button" class="preset-btn" data-gaze="off">⏸️ 關閉</button>
+        </div>
+      </div>
     </div>
 
     <div class="no-drag">
@@ -213,6 +225,10 @@ function buildSettingsHtml(initialSettings, defaults) {
     const bubbleRange = document.getElementById('bubbleRange');
     const bubbleVal = document.getElementById('bubbleVal');
     const bubblePresetBtns = Array.from(document.querySelectorAll('#bubblePresets .preset-btn'));
+
+    const gazeVal = document.getElementById('gazeVal');
+    const gazePresetBtns = Array.from(document.querySelectorAll('#gazePresets .preset-btn'));
+    const GAZE_LABELS = { global: '全局追蹤', hover: '視窗內追蹤', off: '已關閉' };
 
     const statusMsg = document.getElementById('statusMsg');
     const resetBtn = document.getElementById('resetBtn');
@@ -239,6 +255,13 @@ function buildSettingsHtml(initialSettings, defaults) {
     function render() {
       syncControl(avatarRange, avatarVal, avatarPresetBtns, current.avatarScale);
       syncControl(bubbleRange, bubbleVal, bubblePresetBtns, current.bubbleScale);
+      const mode = (current.gazeTrackingMode === 'hover' || current.gazeTrackingMode === 'off')
+        ? current.gazeTrackingMode
+        : 'global';
+      gazeVal.textContent = GAZE_LABELS[mode] || '全局追蹤';
+      gazePresetBtns.forEach((btn) => {
+        btn.classList.toggle('active', btn.getAttribute('data-gaze') === mode);
+      });
     }
 
     async function persist(next, msg) {
@@ -273,10 +296,18 @@ function buildSettingsHtml(initialSettings, defaults) {
       };
     });
 
+    gazePresetBtns.forEach((btn) => {
+      btn.onclick = () => {
+        const mode = btn.getAttribute('data-gaze') || 'global';
+        current.gazeTrackingMode = mode;
+        persist(current, '已套用視線追蹤：' + (GAZE_LABELS[mode] || '全局追蹤'));
+      };
+    });
+
     resetBtn.onclick = async () => {
       current = await window.electronPet.resetSettings();
       render();
-      flashStatus('已重設為預設比例 (100%)');
+      flashStatus('已重設為預設設定');
     };
 
     doneBtn.onclick = () => window.close();

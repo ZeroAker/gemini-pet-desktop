@@ -11,12 +11,13 @@ const PET_HEIGHT = 730;
 const SETUP_WIDTH = 440;
 const SETUP_HEIGHT = 420;
 const SETTINGS_WIDTH = 440;
-const SETTINGS_HEIGHT = 430;
+const SETTINGS_HEIGHT = 535;
 // 暫時停用本機電腦操控權限（含 IPC 與動作執行服務）；待功能完善後改回 true 即可重新啟用
 const DESKTOP_CONTROL_ENABLED = false;
 const DEFAULT_SETTINGS = Object.freeze({
   avatarScale: 1,
   bubbleScale: 1,
+  gazeTrackingMode: 'global',
 });
 const LIVE2D_ASSETS_DIR = path.join(__dirname, 'assets', 'live2d');
 const LIVE2D_REQUIRED_FILES = Object.freeze({
@@ -194,11 +195,18 @@ function clampScale(value, min, max, fallback) {
   return Math.round(Math.min(max, Math.max(min, num)) * 100) / 100;
 }
 
+function sanitizeGazeTrackingMode(raw) {
+  const val = String(raw || '').toLowerCase().trim();
+  if (val === 'hover' || val === 'off') return val;
+  return 'global';
+}
+
 function sanitizeSettings(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
   return {
     avatarScale: clampScale(src.avatarScale, 0.5, 2.0, DEFAULT_SETTINGS.avatarScale),
     bubbleScale: clampScale(src.bubbleScale, 0.6, 1.8, DEFAULT_SETTINGS.bubbleScale),
+    gazeTrackingMode: sanitizeGazeTrackingMode(src.gazeTrackingMode),
   };
 }
 
@@ -212,6 +220,8 @@ function saveSettingsToDisk(rawSettings) {
   const sanitized = sanitizeSettings(rawSettings);
   writeConfigFile({ settings: sanitized });
   cachedDisplaySettings = sanitized;
+  lastGazeSentX = null;
+  lastGazeSentY = null;
   return sanitized;
 }
 
@@ -1282,8 +1292,32 @@ async function runProactiveWatchTick() {
 function pushGlobalCursorGaze() {
   if (isQuitting || isSetupMode || !mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible()) return;
   try {
+    const mode = sanitizeGazeTrackingMode(cachedDisplaySettings && cachedDisplaySettings.gazeTrackingMode);
+    if (mode === 'off') {
+      if (lastGazeSentX !== 0 || lastGazeSentY !== 0) {
+        lastGazeSentX = 0;
+        lastGazeSentY = 0;
+        mainWindow.webContents.send('pet:cursor-gaze', { x: 0, y: 0 });
+      }
+      return;
+    }
     const cursor = screen.getCursorScreenPoint();
     const bounds = mainWindow.getBounds();
+    if (mode === 'hover') {
+      const inside =
+        cursor.x >= bounds.x &&
+        cursor.x <= bounds.x + bounds.width &&
+        cursor.y >= bounds.y &&
+        cursor.y <= bounds.y + bounds.height;
+      if (!inside) {
+        if (lastGazeSentX !== 0 || lastGazeSentY !== 0) {
+          lastGazeSentX = 0;
+          lastGazeSentY = 0;
+          mainWindow.webContents.send('pet:cursor-gaze', { x: 0, y: 0 });
+        }
+        return;
+      }
+    }
     const avatarScale = (cachedDisplaySettings && Number(cachedDisplaySettings.avatarScale)) || 1;
     const stageWidth = Math.round(180 * avatarScale);
     const stageHeight = Math.round(200 * avatarScale);
