@@ -1281,7 +1281,6 @@ async function runProactiveWatchTick() {
 
 function pushGlobalCursorGaze() {
   if (isQuitting || isSetupMode || !mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible()) return;
-  if (lastGamePerfModeKey.startsWith('1|')) return;
   try {
     const cursor = screen.getCursorScreenPoint();
     const bounds = mainWindow.getBounds();
