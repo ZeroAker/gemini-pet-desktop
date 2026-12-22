@@ -124,7 +124,8 @@ def main() -> None:
 
     run_dir = Path(args.run_dir).expanduser().resolve()
     merged_dir = run_dir / "merged_hf"
-    gguf_path = run_dir / f"qwen3.5-9b-pet-{args.outtype}.gguf"
+    size_slug = "4b" if "4b" in args.base_ollama_model.lower() else ("2b" if "2b" in args.base_ollama_model.lower() else "9b")
+    gguf_path = run_dir / f"qwen3.5-{size_slug}-pet-{args.outtype}.gguf"
     modelfile_path = run_dir / "Modelfile"
 
     if not args.skip_convert:

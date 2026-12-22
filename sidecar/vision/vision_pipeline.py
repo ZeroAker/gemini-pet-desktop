@@ -48,6 +48,8 @@ def run_wow_analysis_pipeline(
     instant_reason: str = "",
     harvest_stage_b: bool = False,
     fast_proactive: bool = False,
+    overview_max_width: int | None = None,
+    overview_max_height: int | None = None,
 ) -> dict[str, Any]:
     """Unified WoW vision pipeline shared by /capture, /proactive-check, and StreamWatcher Stage-2."""
     ver_rois = (wow_profile.get("rois") or {}).get(wow_version) or {}
@@ -76,21 +78,25 @@ def run_wow_analysis_pipeline(
 
         if not is_bridge_instant:
             if ver_rois:
-                max_w_cap = 960 if fast_proactive else (1280 if (wow_bridge_info or not proactive) else 1152)
-                max_h_cap = 540 if fast_proactive else (720 if (wow_bridge_info or not proactive) else 648)
+                default_w = 960 if fast_proactive else (1280 if (wow_bridge_info or not proactive) else 1152)
+                default_h = 540 if fast_proactive else (720 if (wow_bridge_info or not proactive) else 648)
+                max_w_cap = int(overview_max_width) if overview_max_width and overview_max_width >= 640 else default_w
+                max_h_cap = int(overview_max_height) if overview_max_height and overview_max_height >= 360 else default_h
+                q_val = max(85, ctx.settings.capture.jpeg_quality) if max_w_cap >= 1280 else (80 if fast_proactive else max(88, ctx.settings.capture.jpeg_quality))
                 vlm_img_b64, vlm_w, vlm_h, wow_roi_slots = build_wow_composite_image(
                     raw_bgr,
                     ver_rois,
                     overview_max_width=min(max_w_cap, vlm_w),
                     overview_max_height=min(max_h_cap, vlm_h),
-                    jpeg_quality=80 if fast_proactive else max(88, ctx.settings.capture.jpeg_quality),
+                    jpeg_quality=q_val,
                     use_hud_strip=bool(wow_profile.get("use_hud_strip", True)),
                     party_info=wow_party_info,
                 )
             elif wow_bridge_info:
                 # Re-encode crisp overview for Dual-Track VLM even when no DPS/ALERT ROIs are calibrated
-                ov_cap_w = 960 if fast_proactive else 1280
-                ov_cap_h = 540 if fast_proactive else 720
+                ov_cap_w = int(overview_max_width) if overview_max_width and overview_max_width >= 640 else (960 if fast_proactive else 1280)
+                ov_cap_h = int(overview_max_height) if overview_max_height and overview_max_height >= 360 else (540 if fast_proactive else 720)
+                ov_q = max(85, ctx.settings.capture.jpeg_quality) if ov_cap_w >= 1280 else (80 if fast_proactive else max(88, ctx.settings.capture.jpeg_quality))
                 scale_w = min(1.0, ov_cap_w / max(1, raw_bgr.shape[1]), ov_cap_h / max(1, raw_bgr.shape[0]))
                 ov_img = (
                     cv2.resize(
@@ -105,7 +111,7 @@ def run_wow_analysis_pipeline(
                     else raw_bgr
                 )
                 ok_ov, ov_buf = cv2.imencode(
-                    ".jpg", ov_img, [int(cv2.IMWRITE_JPEG_QUALITY), 80 if fast_proactive else max(88, ctx.settings.capture.jpeg_quality)]
+                    ".jpg", ov_img, [int(cv2.IMWRITE_JPEG_QUALITY), ov_q]
                 )
                 if ok_ov:
                     vlm_img_b64 = base64.b64encode(ov_buf.tobytes()).decode("ascii")
@@ -242,6 +248,8 @@ def run_generic_analysis_pipeline(
     atlas_profile: dict[str, Any] | None = None,
     harvest_stage_b: bool = False,
     fast_proactive: bool = False,
+    overview_max_width: int | None = None,
+    overview_max_height: int | None = None,
 ) -> dict[str, Any]:
     """Unified generic game/app vision pipeline (GameAtlas + Dynamic Few-Shot + Local VLM)."""
     frame_id = ctx.store_cached_frame(

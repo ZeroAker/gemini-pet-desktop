@@ -182,6 +182,9 @@ def evaluate_val_loss(
         with torch.amp.autocast("cuda", dtype=torch.bfloat16):
             out = model(**batch)
         loss_val = float(out.loss.detach().cpu().item())
+        del batch, out
+        if torch.cuda.memory_reserved() > 15 * (1024**3):
+            torch.cuda.empty_cache()
         if math.isfinite(loss_val):
             losses.append(loss_val)
         if i == 1 or i % 10 == 0 or i == len(val_items):
@@ -384,6 +387,11 @@ def main() -> None:
                 loss.backward()
 
                 lv = float(raw_loss.detach().cpu().item())
+                del batch, out, raw_loss, loss
+                # Qwen3.5's 248k-vocab logits allocate ~4.8GB contiguous slabs per new max sequence length;
+                # flush unused cache slabs before Windows WDDM spills past physical VRAM.
+                if torch.cuda.memory_reserved() > 15 * (1024**3):
+                    torch.cuda.empty_cache()
                 if epoch == 1 and idx_in_ep <= 4:
                     print(f"    [Ep1 micro {idx_in_ep}] loss={lv:.4f} time={time.perf_counter()-s_t0:.2f}s")
                 if math.isfinite(lv):
@@ -403,9 +411,10 @@ def main() -> None:
                         avg_win = running_loss / max(1, running_cnt)
                         cur_lr = scheduler.get_last_lr()[0]
                         vram_gb = torch.cuda.max_memory_allocated() / (1024**3)
+                        res_gb = torch.cuda.memory_reserved() / (1024**3)
                         print(
                             f"  [Ep {epoch}/{args.epochs} | Step {opt_step:03d}/{total_opt_steps}] "
-                            f"train_loss={avg_win:.4f} lr={cur_lr:.2e} peak_vram={vram_gb:.2f}GB elapsed={time.perf_counter()-ep_t0:.1f}s"
+                            f"train_loss={avg_win:.4f} lr={cur_lr:.2e} peak_vram={vram_gb:.2f}GB res_vram={res_gb:.2f}GB elapsed={time.perf_counter()-ep_t0:.1f}s"
                         )
                         running_loss = 0.0
                         running_cnt = 0

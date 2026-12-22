@@ -151,6 +151,18 @@ DEBUG_HTML = """<!DOCTYPE html>
           </select>
         </div>
         <div class="field">
+          <label for="stProactiveResSel">主動陪伴分析解像度（清晰度 vs 速度）</label>
+          <select id="stProactiveResSel">
+            <option value="0x0">🔄 跟隨桌寵設定 / vision_settings.yaml（預設）</option>
+            <option value="960x540">540p（960×540 · 最快／省 GPU，適合遊戲）</option>
+            <option value="1280x720">720p（1280×720 · 均衡推薦）</option>
+            <option value="1600x900">900p（1600×900 · 清晰細字）</option>
+            <option value="1920x1080">1080p（1920×1080 · 高清文字）</option>
+            <option value="2560x1440">2K（2560×1440 · 極清，推論較慢）</option>
+            <option value="3840x2160">4K（3840×2160 · 原生，最慢）</option>
+          </select>
+        </div>
+        <div class="field">
           <label>兩段式 Stage 1 快篩畫面模式</label>
           <div style="display:flex;gap:8px;margin-top:4px;flex-wrap:wrap;">
             <button type="button" class="slot-btn" id="stModeSingleBtn" style="border-color:#74b9ff;">🖼️ 單張低清 (640×360 · 最快)</button>
@@ -910,6 +922,11 @@ DEBUG_HTML = """<!DOCTYPE html>
         if (syncInputs) {
           document.getElementById('stEnabledChk').checked = Boolean(cfg.enabled);
           document.getElementById('stPipelineModeSel').value = cfg.pipeline_mode || 'single_pass';
+          const pw = parseInt(cfg.proactive_max_width || 0, 10);
+          const ph = parseInt(cfg.proactive_max_height || 0, 10);
+          const resKey = (pw >= 640 && ph >= 360) ? `${pw}x${ph}` : '0x0';
+          const resSel = document.getElementById('stProactiveResSel');
+          if (resSel) resSel.value = Array.from(resSel.options).some(o => o.value === resKey) ? resKey : '0x0';
           selectedStage1Mode = cfg.stage1_mode === 'strip_3frame' ? 'strip_3frame' : 'single_lowres';
           renderStage1ModeButtons();
           document.getElementById('stIntervalInput').value = String(cfg.interval_sec ?? 4);
@@ -924,9 +941,13 @@ DEBUG_HTML = """<!DOCTYPE html>
         const runBtn = document.getElementById('toggleStreamRunBtn');
         runBtn.textContent = st.runtime_active ? '⏸️ 暫停背景監測' : '▶️ 立即啟動背景監測';
 
+        const resText = (cfg.proactive_max_width >= 640 && cfg.proactive_max_height >= 360)
+          ? `${cfg.proactive_max_width}×${cfg.proactive_max_height}`
+          : '跟隨設定';
         document.getElementById('streamMetricChips').innerHTML = `
           <span class="wchip ${st.active ? 'player' : ''}">狀態: ${st.active ? (st.paused ? '⏸️ 暫停' : '🟢 運行中') : '⚪ 待命'}</span>
           <span class="wchip zone">模式: ${esc(cfg.pipeline_mode || 'single_pass')}</span>
+          <span class="wchip">解像度: ${esc(resText)}</span>
           <span class="wchip">掃描: ${stats.ticks || 0} (靜止 ${stats.skipped_static || 0} / 雜訊 ${stats.skipped_noise || 0} / 穩窗 ${stats.skipped_settling || 0} / 過期 ${stats.skipped_stale || 0})</span>
           <span class="wchip target">觸發: ${stats.triggers || 0} 次 (${stats.last_hires_ms || 0} ms)</span>
           <span class="wchip">Diff: 全 ${stats.last_global_diff || 0} / ROI ${stats.last_roi_diff || 0}</span>
@@ -947,9 +968,14 @@ DEBUG_HTML = """<!DOCTYPE html>
     }
 
     async function saveStreamConfig(extraFields) {
+      const resRaw = (document.getElementById('stProactiveResSel')?.value || '0x0').split('x');
+      const pw = parseInt(resRaw[0], 10) || 0;
+      const ph = parseInt(resRaw[1], 10) || 0;
       const payload = {
         enabled: document.getElementById('stEnabledChk').checked,
         pipeline_mode: document.getElementById('stPipelineModeSel').value || 'single_pass',
+        proactive_max_width: pw,
+        proactive_max_height: ph,
         stage1_mode: selectedStage1Mode,
         interval_sec: parseFloat(document.getElementById('stIntervalInput').value) || 4.0,
         react_cooldown_sec: parseInt(document.getElementById('stCooldownInput').value, 10) || 120,

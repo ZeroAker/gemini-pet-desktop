@@ -65,7 +65,9 @@ const DEFAULT_PET_STYLE_PROMPT = Object.freeze({
 });
 
 const RESOLUTION_PRESETS = Object.freeze({
+  '540p': { width: 960, height: 540 },
   '720p': { width: 1280, height: 720 },
+  '900p': { width: 1600, height: 900 },
   '1080p': { width: 1920, height: 1080 },
   '1440p': { width: 2560, height: 1440 },
   '2160p': { width: 3840, height: 2160 },

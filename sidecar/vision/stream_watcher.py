@@ -42,6 +42,8 @@ def get_default_stream_config() -> dict[str, Any]:
         "roi_diff_threshold": 2.6,
         "scout_max_width": 640,
         "scout_max_height": 360,
+        "proactive_max_width": 0,   # 0 = follow desktop UI / vision_settings.yaml
+        "proactive_max_height": 0,  # 0 = follow desktop UI / vision_settings.yaml
         "hires_source": "trigger_frame",  # trigger_frame | fresh_capture
         "wow_only": False,
         "sensitivity": "balanced",
@@ -78,6 +80,11 @@ def sanitize_stream_config(raw: Any) -> dict[str, Any]:
     if sensitivity not in ("quiet", "balanced", "chatty"):
         sensitivity = "balanced"
 
+    raw_pw = int(round(_num("proactive_max_width", base["proactive_max_width"], 0.0, 3840.0)))
+    raw_ph = int(round(_num("proactive_max_height", base["proactive_max_height"], 0.0, 2160.0)))
+    if raw_pw < 640 or raw_ph < 360:
+        raw_pw, raw_ph = 0, 0
+
     return {
         "enabled": bool(raw.get("enabled", base["enabled"])),
         "pipeline_mode": pipeline_mode,
@@ -90,10 +97,35 @@ def sanitize_stream_config(raw: Any) -> dict[str, Any]:
         "roi_diff_threshold": round(_num("roi_diff_threshold", base["roi_diff_threshold"], 0.5, 25.0), 2),
         "scout_max_width": int(round(_num("scout_max_width", base["scout_max_width"], 426, 960))),
         "scout_max_height": int(round(_num("scout_max_height", base["scout_max_height"], 240, 540))),
+        "proactive_max_width": raw_pw,
+        "proactive_max_height": raw_ph,
         "hires_source": hires_source,
         "wow_only": bool(raw.get("wow_only", False)),
         "sensitivity": sensitivity,
     }
+
+
+def resolve_proactive_dims(
+    cfg: dict[str, Any],
+    overrides: dict[str, Any],
+    settings_capture: Any,
+    *,
+    fast_mode: bool,
+) -> tuple[int, int]:
+    """Resolve effective proactive VLM resolution: stream_watcher_config -> desktop override -> vision_settings.yaml -> default."""
+    cw = int(cfg.get("proactive_max_width") or 0)
+    ch = int(cfg.get("proactive_max_height") or 0)
+    if cw >= 640 and ch >= 360:
+        return max(640, min(3840, cw)), max(360, min(2160, ch))
+    ow = int(overrides.get("max_width") or 0)
+    oh = int(overrides.get("max_height") or 0)
+    if ow >= 640 and oh >= 360:
+        return max(640, min(3840, ow)), max(360, min(2160, oh))
+    sw = int(getattr(settings_capture, "proactive_max_width", 0) or 0)
+    sh = int(getattr(settings_capture, "proactive_max_height", 0) or 0)
+    if sw >= 640 and sh >= 360:
+        return max(640, min(3840, sw)), max(360, min(2160, sh))
+    return (1280, 720) if not fast_mode else (960, 540)
 
 
 def build_single_lowres_jpeg(
@@ -739,7 +771,7 @@ class StreamWatcher:
                 hires_raw_bgr = raw_bgr_copy
                 hires_base_b64 = ""
                 hires_w, hires_h = int(raw_bgr_copy.shape[1]), int(raw_bgr_copy.shape[0])
-                sw, sh = 960, 540
+                sw, sh = resolve_proactive_dims(cfg, overrides, ctx.settings.capture, fast_mode=True)
                 fast_proactive_flag = True
             else:
                 fast_proactive_flag = False
@@ -843,14 +875,17 @@ class StreamWatcher:
             # Stage 2 (or single-pass compact analysis)
             t_hi = time.perf_counter()
 
+            target_w, target_h = resolve_proactive_dims(cfg, overrides, ctx.settings.capture, fast_mode=fast_proactive_flag)
+            target_q = max(85, ctx.settings.capture.jpeg_quality) if target_w >= 1280 else (80 if fast_proactive_flag else ctx.settings.capture.jpeg_quality)
+
             use_wow = bool(wow_version and wow_profile and wow_profile.get("enabled", True))
             if use_wow and wow_version and wow_profile is not None:
                 if not hires_base_b64 and hires_raw_bgr is not None:
                     hires_base_b64, hires_w, hires_h, _, _ = ctx.capturer.encode_jpeg_b64(
                         hires_raw_bgr,
-                        max_w=960 if fast_proactive_flag else int(overrides.get("max_width") or 1280),
-                        max_h=540 if fast_proactive_flag else int(overrides.get("max_height") or 720),
-                        jpeg_quality=80 if fast_proactive_flag else ctx.settings.capture.jpeg_quality,
+                        max_w=target_w,
+                        max_h=target_h,
+                        jpeg_quality=target_q,
                     )
                 scout_evt_type = str(scout_res.get("event_type") or "").strip().lower()
                 is_bridge_instant = (
@@ -879,12 +914,10 @@ class StreamWatcher:
                     instant_reason=str(scout_res.get("reason") or ""),
                     harvest_stage_b=True,
                     fast_proactive=fast_proactive_flag,
+                    overview_max_width=target_w,
+                    overview_max_height=target_h,
                 )
             else:
-                # Compact 960x540 (single-pass) or 1280x720 (two-stage) overview for non-WoW
-                target_w = 960 if fast_proactive_flag else 1280
-                target_h = 540 if fast_proactive_flag else 720
-                target_q = 80 if fast_proactive_flag else ctx.settings.capture.jpeg_quality
                 scale = min(1.0, target_w / max(1, hires_raw_bgr.shape[1]), target_h / max(1, hires_raw_bgr.shape[0]))
                 hi_img = (
                     cv2.resize(
