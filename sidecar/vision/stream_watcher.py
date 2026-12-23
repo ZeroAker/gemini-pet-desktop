@@ -541,6 +541,7 @@ class StreamWatcher:
                     with self._lock:
                         self._stats["last_error"] = err_msg
                         self._stats["last_skip_reason"] = "error"
+                        last_app_title = str(self._stats.get("last_app") or "")
                     if should_log_err:
                         self._last_error_log_at = now_err
                         try:
@@ -549,6 +550,7 @@ class StreamWatcher:
                                 {
                                     "kind": "stream",
                                     "status": "error",
+                                    "app_title": last_app_title,
                                     "summary": f"串流推論錯誤：{err_msg}",
                                 }
                             )
