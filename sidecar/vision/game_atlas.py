@@ -1095,6 +1095,202 @@ class GameAtlasStore:
         )
         return {"job_id": job_id, "type": "auto_identify", "game_id": gid, "slot": slot}
 
+    def _enqueue_auto_identify_batch(
+        self,
+        profile: dict[str, Any],
+        raw_bgr: np.ndarray,
+        items: list[dict[str, Any]],
+        *,
+        bypass_throttle: bool = False,
+    ) -> int:
+        """Queue 1 single auto_identify job (if 1 slot) or 1 shared-context auto_identify_batch job (if 2..6 slots)."""
+        if not items or not profile.get("auto_learn", True):
+            return 0
+        if len(items) == 1:
+            one = items[0]
+            q = self._maybe_enqueue_auto_identify(
+                profile,
+                raw_bgr,
+                slot=str(one["slot"]),
+                crop_bgr=one["crop_bgr"],
+                ocr_hint=str(one.get("ocr_hint") or ""),
+                bypass_throttle=bypass_throttle,
+            )
+            return 1 if q is not None else 0
+
+        gid = profile["id"]
+        prepared: list[dict[str, Any]] = []
+        for raw_item in items[:6]:
+            slot = str(raw_item["slot"])
+            crop_bgr = raw_item["crop_bgr"]
+            ocr_hint = str(raw_item.get("ocr_hint") or "")
+            is_portrait_slot = slot in PORTRAIT_SLOT_NAMES
+            is_boss_slot = slot in BOSS_SLOT_NAMES
+            if is_portrait_slot:
+                if not is_clean_portrait_for_auto_learn(crop_bgr):
+                    continue
+            elif not is_informative_crop(crop_bgr):
+                continue
+            feats = extract_visual_features(crop_bgr, trim_border=True, neural_embedder=self.neural_embedder)
+            if feats is None:
+                continue
+            boss_names = parse_boss_names_from_ocr(ocr_hint) if is_boss_slot else []
+            boss_text_key = "|".join(sorted(n.lower() for n in boss_names)) if boss_names else ""
+            prepared.append(
+                {
+                    "slot": slot,
+                    "crop_bgr": crop_bgr,
+                    "ocr_hint": ocr_hint,
+                    "feats": feats,
+                    "is_boss_slot": is_boss_slot,
+                    "boss_names": boss_names,
+                    "boss_text_key": boss_text_key,
+                }
+            )
+
+        if not prepared:
+            return 0
+        if len(prepared) == 1:
+            one = prepared[0]
+            q = self._maybe_enqueue_auto_identify(
+                profile,
+                raw_bgr,
+                slot=one["slot"],
+                crop_bgr=one["crop_bgr"],
+                ocr_hint=one["ocr_hint"],
+                bypass_throttle=bypass_throttle,
+            )
+            return 1 if q is not None else 0
+
+        now = time.time()
+        accepted: list[dict[str, Any]] = []
+        with self._lock:
+            if not bypass_throttle and (now - self._last_auto_id_at.get(gid, 0.0)) < 3.0:
+                return 0
+            cap = int(profile.get("daily_cloud_cap", 150))
+            if cap > 0 and self._get_daily_count(gid) >= cap:
+                return 0
+            if len(self._pending_jobs) >= 10:
+                return 0
+
+            seen_batch_boss_keys: set[str] = set()
+            seen_batch_feats: list[dict[str, np.ndarray]] = []
+            for p in prepared:
+                if p["is_boss_slot"] and p["boss_text_key"]:
+                    seen_texts = self._seen_boss_texts.get(gid)
+                    if (seen_texts and p["boss_text_key"] in seen_texts) or p["boss_text_key"] in seen_batch_boss_keys:
+                        continue
+                    seen_batch_boss_keys.add(p["boss_text_key"])
+                else:
+                    if self._is_seen_unknown(gid, p["feats"]):
+                        continue
+                    if any(compare_visual_features(p["feats"], prev) >= 0.84 for prev in seen_batch_feats):
+                        continue
+                    seen_batch_feats.append(p["feats"])
+
+                if p["is_boss_slot"]:
+                    crop_b64 = _encode_bgr_jpeg_b64(p["crop_bgr"], max_w=720, max_h=260, quality=92)
+                else:
+                    crop_b64 = _encode_bgr_jpeg_b64(p["crop_bgr"], max_w=256, max_h=256, quality=90)
+                if not crop_b64:
+                    continue
+                accepted.append({**p, "crop_b64": crop_b64})
+
+            if not accepted:
+                return 0
+            if len(accepted) == 1:
+                one = accepted[0]
+                ctx_b64 = _encode_bgr_jpeg_b64(raw_bgr, max_w=960, max_h=540, quality=78)
+                existing_names = [e["name"] for e in self.load_entities(gid)]
+                job_id = f"job_id_{uuid.uuid4().hex[:8]}"
+                job_payload = {
+                    "job_id": job_id,
+                    "type": "auto_identify",
+                    "game_id": gid,
+                    "game_name": profile["display_name"],
+                    "slot": one["slot"],
+                    "crop_base64": one["crop_b64"],
+                    "context_base64": ctx_b64,
+                    "ocr_hint": one["ocr_hint"][:200],
+                    "existing_names": existing_names[:40],
+                    "_crop_bgr": one["crop_bgr"].copy(),
+                    "_feats": one["feats"],
+                }
+                if one["is_boss_slot"] and one["boss_text_key"]:
+                    self._seen_boss_texts.setdefault(gid, set()).add(one["boss_text_key"])
+                else:
+                    self._remember_unknown(gid, one["feats"])
+                self._pending_jobs.append(job_payload)
+                self._last_auto_id_at[gid] = now
+                self._bump_daily_count(gid)
+                single_event_slot = one["slot"]
+                single_is_boss = one["is_boss_slot"]
+                single_boss_names = one["boss_names"]
+                batch_slot_labels: list[str] = []
+            else:
+                ctx_b64 = _encode_bgr_jpeg_b64(raw_bgr, max_w=960, max_h=540, quality=78)
+                existing_names = [e["name"] for e in self.load_entities(gid)]
+                job_id = f"job_idb_{uuid.uuid4().hex[:8]}"
+                job_payload = {
+                    "job_id": job_id,
+                    "type": "auto_identify_batch",
+                    "game_id": gid,
+                    "game_name": profile["display_name"],
+                    "context_base64": ctx_b64,
+                    "existing_names": existing_names[:40],
+                    "crops": [
+                        {
+                            "slot": item["slot"],
+                            "crop_base64": item["crop_b64"],
+                            "ocr_hint": item["ocr_hint"][:200],
+                        }
+                        for item in accepted
+                    ],
+                    "_slots_meta": [
+                        {
+                            "slot": item["slot"],
+                            "crop_bgr": item["crop_bgr"].copy(),
+                            "feats": item["feats"],
+                        }
+                        for item in accepted
+                    ],
+                }
+                for item in accepted:
+                    if item["is_boss_slot"] and item["boss_text_key"]:
+                        self._seen_boss_texts.setdefault(gid, set()).add(item["boss_text_key"])
+                    else:
+                        self._remember_unknown(gid, item["feats"])
+                self._pending_jobs.append(job_payload)
+                self._last_auto_id_at[gid] = now
+                self._bump_daily_count(gid)
+                single_event_slot = ""
+                single_is_boss = False
+                single_boss_names = []
+                batch_slot_labels = [item["slot"] for item in accepted]
+
+        if single_event_slot:
+            self._record_auto_event(
+                {
+                    "game_id": gid,
+                    "type": "auto_identify",
+                    "status": "queued",
+                    "slot": single_event_slot,
+                    "detail": f"偵測到 [{single_event_slot}] 未知{'Boss' if single_is_boss else '角色／物件'}{('（' + ' / '.join(single_boss_names) + '）') if single_boss_names else ''}，排入雲端聯網辨識...",
+                }
+            )
+            return 1
+
+        self._record_auto_event(
+            {
+                "game_id": gid,
+                "type": "auto_identify",
+                "status": "queued",
+                "slot": ",".join(batch_slot_labels),
+                "detail": f"打包 {len(batch_slot_labels)} 個未知欄位（{', '.join(batch_slot_labels)}），共用 1 張全圖排入批次聯網辨識...",
+            }
+        )
+        return len(batch_slot_labels)
+
     def _check_slot_temporal_stability(
         self,
         game_id: str,
@@ -1203,9 +1399,9 @@ class GameAtlasStore:
         # Stricter stability requirement when 0 known squad portraits are visible (possible menu/char-select screen)
         portrait_req_hits = 3 if (known_char_count >= 2 and len(squad_slots) >= 2 and matched_squad_now == 0) else 2
 
-        queued_count = 0
+        pending_id_items: list[dict[str, Any]] = []
         for slot in _ordered_atlas_slots(rois):
-            if queued_count >= 4:
+            if len(pending_id_items) >= 4:
                 break
             if slot not in slot_match_cache:
                 continue
@@ -1288,17 +1484,14 @@ class GameAtlasStore:
                     if not self._check_slot_temporal_stability(gid, slot, feats, required_hits=req_hits):
                         continue
 
-            queued = self._maybe_enqueue_auto_identify(
-                profile,
-                raw_bgr,
-                slot=slot,
-                crop_bgr=crop,
-                ocr_hint=ocr_hint,
-                bypass_throttle=True,
-            )
-            if queued is not None:
-                queued_count += 1
-        return queued_count
+            pending_id_items.append({"slot": slot, "crop_bgr": crop, "ocr_hint": ocr_hint})
+
+        return self._enqueue_auto_identify_batch(
+            profile,
+            raw_bgr,
+            pending_id_items,
+            bypass_throttle=True,
+        )
 
     def pop_next_job(self) -> dict[str, Any] | None:
         with self._lock:
@@ -1315,6 +1508,170 @@ class GameAtlasStore:
             # Strip internal numpy objects before returning JSON over HTTP
             return {k: v for k, v in job.items() if not k.startswith("_")}
 
+    def _process_identify_result(
+        self,
+        gid: str,
+        prof: dict[str, Any],
+        slot: str,
+        crop_bgr: Any,
+        result: dict[str, Any],
+    ) -> dict[str, Any]:
+        raw_list = result.get("entities")
+        items_to_process: list[dict[str, Any]] = (
+            [it for it in raw_list[:4] if isinstance(it, dict)]
+            if isinstance(raw_list, list) and len(raw_list) > 0
+            else [result]
+        )
+        enroll_th = float(prof.get("auto_enroll_threshold", 0.85))
+        enrolled_entities: list[dict[str, Any]] = []
+        pending_candidates: list[dict[str, Any]] = []
+        seen_item_names: set[str] = set()
+        best_conf = 0.0
+        last_ignored_action = "ignored"
+        cached_tag = " · 快取命中" if result.get("cached") else ""
+
+        for item in items_to_process:
+            name = redact_sensitive_text(str(item.get("name") or "")).strip()[:60]
+            try:
+                conf = float(item.get("confidence") or 0.0)
+            except (TypeError, ValueError):
+                conf = 0.0
+            best_conf = max(best_conf, conf)
+            category = str(item.get("category") or ("boss" if slot in BOSS_SLOT_NAMES else "character")).strip().lower()
+            if category not in ENTITY_CATEGORIES:
+                category = "boss" if slot in BOSS_SLOT_NAMES else "character"
+            aliases = item.get("aliases") if isinstance(item.get("aliases"), list) else []
+            lore = redact_sensitive_text(str(item.get("lore") or "")).strip()[:240]
+            tags = item.get("tags") if isinstance(item.get("tags"), list) else []
+            reason = redact_sensitive_text(str(item.get("reason") or result.get("reason") or "")).strip()[:140]
+
+            if not name or conf < 0.40:
+                continue
+            nkey = name.lower()
+            if nkey in seen_item_names:
+                continue
+            seen_item_names.add(nkey)
+
+            # Slot-category guard: prevent BOSS slots from mis-enrolling playable party characters or vice versa
+            if slot in BOSS_SLOT_NAMES and category == "character":
+                last_ignored_action = "ignored_category_mismatch"
+                self._record_auto_event(
+                    {
+                        "game_id": gid,
+                        "type": "auto_identify",
+                        "status": "ignored",
+                        "slot": slot,
+                        "detail": f"[{slot}] 略過誤判為玩家角色「{name}」的結果{cached_tag}",
+                    }
+                )
+                continue
+            if slot in PORTRAIT_SLOT_NAMES and category in ("location", "ui"):
+                last_ignored_action = "ignored_category_mismatch"
+                self._record_auto_event(
+                    {
+                        "game_id": gid,
+                        "type": "auto_identify",
+                        "status": "ignored",
+                        "slot": slot,
+                        "detail": f"[{slot}] 略過非角色介面／場景結果（{name}）{cached_tag}",
+                    }
+                )
+                continue
+
+            if conf >= enroll_th:
+                saved_ent = self.upsert_entity(
+                    game_id=gid,
+                    name=name,
+                    category=category,
+                    aliases=aliases,
+                    lore=lore,
+                    tags=tags,
+                    crop_bgr=crop_bgr,
+                    auto_learned=True,
+                )
+                enrolled_entities.append(saved_ent)
+                self._record_auto_event(
+                    {
+                        "game_id": gid,
+                        "type": "auto_identify",
+                        "status": "auto_enrolled",
+                        "slot": slot,
+                        "name": saved_ent["name"],
+                        "confidence": round(conf, 3),
+                        "detail": f"✅ 自動入庫「{saved_ent['name']}」（信心 {int(round(conf * 100))}%{cached_tag}）｜ {lore[:48]}",
+                    }
+                )
+            else:
+                # 0.40 <= conf < enroll_th -> save to pending candidates for 1-click user review in /debug
+                cand_id = f"cand_{uuid.uuid4().hex[:8]}"
+                img_fname = ""
+                if crop_bgr is not None and crop_bgr.size > 0:
+                    pdir = self._pending_images_dir(gid)
+                    pdir.mkdir(parents=True, exist_ok=True)
+                    ok_enc, buf = cv2.imencode(".jpg", crop_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
+                    if ok_enc:
+                        img_fname = f"{cand_id}.jpg"
+                        (pdir / img_fname).write_bytes(buf.tobytes())
+                cand = {
+                    "id": cand_id,
+                    "game_id": gid,
+                    "slot": slot,
+                    "name": name,
+                    "category": category,
+                    "aliases": aliases[:8],
+                    "lore": lore,
+                    "tags": tags[:6],
+                    "confidence": round(conf, 3),
+                    "reason": reason,
+                    "image": img_fname,
+                    "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                }
+                with self._lock:
+                    cands = self.load_pending_candidates(gid)
+                    cands.append(cand)
+                    self._save_pending_candidates(gid, cands)
+                pending_candidates.append(cand)
+                self._record_auto_event(
+                    {
+                        "game_id": gid,
+                        "type": "auto_identify",
+                        "status": "pending_review",
+                        "slot": slot,
+                        "name": name,
+                        "confidence": round(conf, 3),
+                        "detail": f"🟡 待確認候選「{name}」（信心 {int(round(conf * 100))}% < {int(round(enroll_th * 100))}%{cached_tag}）",
+                    }
+                )
+
+        if enrolled_entities:
+            return {
+                "ok": True,
+                "action": "auto_enrolled",
+                "entity": enrolled_entities[0],
+                "entities": enrolled_entities,
+                "pending_candidates": pending_candidates,
+                "confidence": best_conf,
+            }
+        if pending_candidates:
+            return {
+                "ok": True,
+                "action": "pending_review",
+                "candidate": pending_candidates[0],
+                "candidates": pending_candidates,
+                "confidence": best_conf,
+            }
+        if last_ignored_action == "ignored":
+            self._record_auto_event(
+                {
+                    "game_id": gid,
+                    "type": "auto_identify",
+                    "status": "ignored",
+                    "slot": slot,
+                    "detail": f"[{slot}] 非有效角色／信心過低（{int(round(best_conf * 100))}%{cached_tag}），已略過",
+                }
+            )
+        return {"ok": True, "action": last_ignored_action, "confidence": best_conf}
+
     def complete_job(self, job_id: str, result: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
             job = self._inflight_jobs.pop(str(job_id or "").strip(), None)
@@ -1327,7 +1684,13 @@ class GameAtlasStore:
         if not prof:
             return {"ok": False, "error": f"找不到遊戲設定檔 {gid}"}
 
-        if not isinstance(result, dict) or not result.get("ok"):
+        has_partial_batch_results = (
+            jtype == "auto_identify_batch"
+            and isinstance(result, dict)
+            and isinstance(result.get("results"), list)
+            and len(result["results"]) > 0
+        )
+        if not isinstance(result, dict) or (not result.get("ok") and not has_partial_batch_results):
             err_msg = str((result or {}).get("error") or "雲端識別失敗")[:160]
             self._record_auto_event({"game_id": gid, "type": jtype, "status": "error", "detail": err_msg})
             return {"ok": False, "error": err_msg}
@@ -1373,162 +1736,62 @@ class GameAtlasStore:
             return {"ok": True, "action": "no_rois_found", "added_rois": 0}
 
         if jtype == "auto_identify":
-            crop_bgr = job.get("_crop_bgr")
-            slot = str(job.get("slot") or "")
-            raw_list = result.get("entities")
-            items_to_process: list[dict[str, Any]] = (
-                [it for it in raw_list[:4] if isinstance(it, dict)]
-                if isinstance(raw_list, list) and len(raw_list) > 0
-                else [result]
+            return self._process_identify_result(
+                gid,
+                prof,
+                str(job.get("slot") or ""),
+                job.get("_crop_bgr"),
+                result,
             )
-            enroll_th = float(prof.get("auto_enroll_threshold", 0.85))
-            enrolled_entities: list[dict[str, Any]] = []
-            pending_candidates: list[dict[str, Any]] = []
-            seen_item_names: set[str] = set()
-            best_conf = 0.0
-            last_ignored_action = "ignored"
 
-            for item in items_to_process:
-                name = redact_sensitive_text(str(item.get("name") or "")).strip()[:60]
-                try:
-                    conf = float(item.get("confidence") or 0.0)
-                except (TypeError, ValueError):
-                    conf = 0.0
-                best_conf = max(best_conf, conf)
-                category = str(item.get("category") or ("boss" if slot in BOSS_SLOT_NAMES else "character")).strip().lower()
-                if category not in ENTITY_CATEGORIES:
-                    category = "boss" if slot in BOSS_SLOT_NAMES else "character"
-                aliases = item.get("aliases") if isinstance(item.get("aliases"), list) else []
-                lore = redact_sensitive_text(str(item.get("lore") or "")).strip()[:240]
-                tags = item.get("tags") if isinstance(item.get("tags"), list) else []
-                reason = redact_sensitive_text(str(item.get("reason") or result.get("reason") or "")).strip()[:140]
+        if jtype == "auto_identify_batch":
+            slots_meta = list(job.get("_slots_meta") or [])
+            raw_results = result.get("results") if isinstance(result.get("results"), list) else []
+            by_slot: dict[str, dict[str, Any]] = {}
+            for entry in raw_results:
+                if isinstance(entry, dict):
+                    skey = str(entry.get("slot") or "").strip().upper()
+                    if skey and skey not in by_slot:
+                        by_slot[skey] = entry
 
-                if not name or conf < 0.40:
-                    continue
-                nkey = name.lower()
-                if nkey in seen_item_names:
-                    continue
-                seen_item_names.add(nkey)
-
-                # Slot-category guard: prevent BOSS slots from mis-enrolling playable party characters or vice versa
-                if slot in BOSS_SLOT_NAMES and category == "character":
-                    last_ignored_action = "ignored_category_mismatch"
+            outcomes: list[dict[str, Any]] = []
+            enrolled_total = 0
+            pending_total = 0
+            errors_total = 0
+            for meta in slots_meta:
+                slot = str(meta.get("slot") or "")
+                slot_res = by_slot.get(slot.strip().upper())
+                if not slot_res or not slot_res.get("ok"):
+                    errors_total += 1
+                    err_msg = str((slot_res or {}).get("error") or result.get("error") or "批次未回傳此欄位結果")[:140]
                     self._record_auto_event(
                         {
                             "game_id": gid,
                             "type": "auto_identify",
-                            "status": "ignored",
+                            "status": "error",
                             "slot": slot,
-                            "detail": f"[{slot}] 略過誤判為玩家角色「{name}」的結果",
+                            "detail": f"[{slot}] {err_msg}",
                         }
                     )
+                    outcomes.append({"slot": slot, "ok": False, "error": err_msg})
                     continue
-                if slot in PORTRAIT_SLOT_NAMES and category in ("location", "ui"):
-                    last_ignored_action = "ignored_category_mismatch"
-                    self._record_auto_event(
-                        {
-                            "game_id": gid,
-                            "type": "auto_identify",
-                            "status": "ignored",
-                            "slot": slot,
-                            "detail": f"[{slot}] 略過非角色介面／場景結果（{name}）",
-                        }
-                    )
-                    continue
+                out = self._process_identify_result(gid, prof, slot, meta.get("crop_bgr"), slot_res)
+                if out.get("action") == "auto_enrolled":
+                    enrolled_total += len(out.get("entities") or [])
+                elif out.get("action") == "pending_review":
+                    pending_total += len(out.get("candidates") or [])
+                outcomes.append({"slot": slot, **out})
 
-                if conf >= enroll_th:
-                    saved_ent = self.upsert_entity(
-                        game_id=gid,
-                        name=name,
-                        category=category,
-                        aliases=aliases,
-                        lore=lore,
-                        tags=tags,
-                        crop_bgr=crop_bgr,
-                        auto_learned=True,
-                    )
-                    enrolled_entities.append(saved_ent)
-                    self._record_auto_event(
-                        {
-                            "game_id": gid,
-                            "type": "auto_identify",
-                            "status": "auto_enrolled",
-                            "slot": slot,
-                            "name": saved_ent["name"],
-                            "confidence": round(conf, 3),
-                            "detail": f"✅ 自動入庫「{saved_ent['name']}」（信心 {int(round(conf * 100))}%）｜ {lore[:48]}",
-                        }
-                    )
-                else:
-                    # 0.40 <= conf < enroll_th -> save to pending candidates for 1-click user review in /debug
-                    cand_id = f"cand_{uuid.uuid4().hex[:8]}"
-                    img_fname = ""
-                    if crop_bgr is not None and crop_bgr.size > 0:
-                        pdir = self._pending_images_dir(gid)
-                        pdir.mkdir(parents=True, exist_ok=True)
-                        ok_enc, buf = cv2.imencode(".jpg", crop_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
-                        if ok_enc:
-                            img_fname = f"{cand_id}.jpg"
-                            (pdir / img_fname).write_bytes(buf.tobytes())
-                    cand = {
-                        "id": cand_id,
-                        "game_id": gid,
-                        "slot": slot,
-                        "name": name,
-                        "category": category,
-                        "aliases": aliases[:8],
-                        "lore": lore,
-                        "tags": tags[:6],
-                        "confidence": round(conf, 3),
-                        "reason": reason,
-                        "image": img_fname,
-                        "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-                    }
-                    with self._lock:
-                        cands = self.load_pending_candidates(gid)
-                        cands.append(cand)
-                        self._save_pending_candidates(gid, cands)
-                    pending_candidates.append(cand)
-                    self._record_auto_event(
-                        {
-                            "game_id": gid,
-                            "type": "auto_identify",
-                            "status": "pending_review",
-                            "slot": slot,
-                            "name": name,
-                            "confidence": round(conf, 3),
-                            "detail": f"🟡 待確認候選「{name}」（信心 {int(round(conf * 100))}% < {int(round(enroll_th * 100))}%）",
-                        }
-                    )
-
-            if enrolled_entities:
-                return {
-                    "ok": True,
-                    "action": "auto_enrolled",
-                    "entity": enrolled_entities[0],
-                    "entities": enrolled_entities,
-                    "pending_candidates": pending_candidates,
-                    "confidence": best_conf,
-                }
-            if pending_candidates:
-                return {
-                    "ok": True,
-                    "action": "pending_review",
-                    "candidate": pending_candidates[0],
-                    "candidates": pending_candidates,
-                    "confidence": best_conf,
-                }
-            if last_ignored_action == "ignored":
-                self._record_auto_event(
-                    {
-                        "game_id": gid,
-                        "type": "auto_identify",
-                        "status": "ignored",
-                        "slot": slot,
-                        "detail": f"[{slot}] 非有效角色／信心過低（{int(round(best_conf * 100))}%），已略過",
-                    }
-                )
-            return {"ok": True, "action": last_ignored_action, "confidence": best_conf}
+            return {
+                "ok": enrolled_total > 0 or pending_total > 0 or errors_total < len(slots_meta),
+                "action": "batch_completed",
+                "cache_hits": int(result.get("cache_hits") or 0),
+                "misses_processed": int(result.get("misses_processed") or 0),
+                "enrolled_count": enrolled_total,
+                "pending_count": pending_total,
+                "error_count": errors_total,
+                "results": outcomes,
+            }
 
         return {"ok": False, "error": f"未知任務類型：{jtype}"}
 
@@ -1787,7 +2050,7 @@ class GameAtlasStore:
         seen_squad_ids: set[str] = set()
         other_entities: list[dict[str, Any]] = []
         seen_other_ids: set[str] = set()
-        enqueued_count = 0
+        pending_id_items: list[dict[str, Any]] = []
         squad_boxes = [rois[s] for s in ("SQUAD_1", "SQUAD_2", "SQUAD_3", "SQUAD_4") if s in rois]
         squad_ring_scores: list[tuple[float, str, dict[str, Any] | None]] = []
 
@@ -1848,22 +2111,19 @@ class GameAtlasStore:
 
                 if (
                     allow_auto_learn
-                    and enqueued_count < 4
+                    and len(pending_id_items) < 4
                     and crop is not None
                     and "atlas" in mode
                     and has_boss_hp_bar_visual(crop)
                     and (bool(unknown_boss_names) or (not parsed_boss_names and matched_ent is None))
                 ):
-                    queued = self._maybe_enqueue_auto_identify(
-                        profile,
-                        raw_bgr,
-                        slot=slot,
-                        crop_bgr=crop,
-                        ocr_hint=" / ".join(parsed_boss_names) if parsed_boss_names else ocr_txt,
-                        bypass_throttle=True,
+                    pending_id_items.append(
+                        {
+                            "slot": slot,
+                            "crop_bgr": crop,
+                            "ocr_hint": " / ".join(parsed_boss_names) if parsed_boss_names else ocr_txt,
+                        }
                     )
-                    if queued is not None:
-                        enqueued_count += 1
             else:
                 if crop is not None and "atlas" in mode:
                     cats = ("character",) if slot in PORTRAIT_SLOT_NAMES else None
@@ -1885,20 +2145,17 @@ class GameAtlasStore:
                 if (
                     matched_ent is None
                     and allow_auto_learn
-                    and enqueued_count < 4
+                    and len(pending_id_items) < 4
                     and crop is not None
                     and "atlas" in mode
                 ):
-                    queued = self._maybe_enqueue_auto_identify(
-                        profile,
-                        raw_bgr,
-                        slot=slot,
-                        crop_bgr=crop,
-                        ocr_hint=ocr_txt,
-                        bypass_throttle=True,
+                    pending_id_items.append(
+                        {
+                            "slot": slot,
+                            "crop_bgr": crop,
+                            "ocr_hint": ocr_txt,
+                        }
                     )
-                    if queued is not None:
-                        enqueued_count += 1
 
             item: dict[str, Any] = {
                 "slot": slot,
@@ -1952,6 +2209,14 @@ class GameAtlasStore:
                             }
                             roi_matches.append(extra_item)
                             other_entities.append(extra_item)
+
+        if pending_id_items:
+            self._enqueue_auto_identify_batch(
+                profile,
+                raw_bgr,
+                pending_id_items,
+                bypass_throttle=True,
+            )
 
         # If no separate ACTIVE_CHAR box exists, infer active character from the deep pink/magenta bottom gradient ring on SQUAD_* portraits
         if active_char is None and squad_ring_scores:
