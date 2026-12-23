@@ -557,15 +557,69 @@ class VisionServiceContext:
             "bridge_diag": bridge_diag,
         }
 
-    def record_log(self, entry: dict[str, Any]) -> None:
+    def record_log(self, entry: dict[str, Any]) -> str:
+        ts_ms = int(time.time() * 1000)
+        log_id = str(entry.get("log_id") or "").strip() or f"lg_{ts_ms}_{uuid.uuid4().hex[:6]}"
         with self._logs_lock:
             self._logs.appendleft(
                 {
                     "ts": time.strftime("%H:%M:%S"),
-                    "ts_ms": int(time.time() * 1000),
+                    "ts_ms": ts_ms,
                     **entry,
+                    "log_id": log_id,
                 }
             )
+        return log_id
+
+    def update_log_bubble_outcome(
+        self,
+        *,
+        log_id: str = "",
+        frame_id: str = "",
+        status: str = "",
+        reason: str = "",
+        reply: str = "",
+        model_used: str = "",
+        latency_ms: float | None = None,
+        reaction_id: str = "",
+    ) -> bool:
+        clean_log_id = str(log_id or "").strip()
+        clean_frame_id = str(frame_id or "").strip()
+        if not clean_log_id and not clean_frame_id:
+            return False
+        norm_status = str(status or "").strip().lower()
+        if norm_status not in ("shown", "ai_quiet", "skipped", "error", "pending"):
+            norm_status = "skipped"
+        with self._logs_lock:
+            target: dict[str, Any] | None = None
+            if clean_log_id:
+                for item in self._logs:
+                    if str(item.get("log_id") or "") == clean_log_id:
+                        target = item
+                        break
+            if target is None and clean_frame_id:
+                for item in self._logs:
+                    if str(item.get("frame_id") or "") == clean_frame_id:
+                        target = item
+                        break
+            if target is None:
+                return False
+            target["bubble_status"] = norm_status
+            target["bubble_shown"] = norm_status == "shown"
+            target["bubble_reason"] = str(reason or "").strip()[:160]
+            if reply:
+                target["bubble_reply"] = str(reply).strip()[:200]
+            if model_used:
+                target["bubble_model"] = str(model_used).strip()[:64]
+            if latency_ms is not None:
+                try:
+                    target["bubble_latency_ms"] = round(float(latency_ms), 1)
+                except (TypeError, ValueError):
+                    pass
+            if reaction_id:
+                target["bubble_reaction_id"] = str(reaction_id).strip()[:64]
+            target["bubble_updated_ts"] = time.strftime("%H:%M:%S")
+        return True
 
     def record_stream_log(self, entry: dict[str, Any]) -> None:
         with self._logs_lock:
@@ -952,10 +1006,16 @@ class VisionServiceContext:
         atlas_log = summarize_atlas_for_log(atlas_res)
         if atlas_log:
             result["game_atlas"] = atlas_log
+        log_id = f"lg_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}"
+        result["log_id"] = log_id
+        result["frame_id"] = frame_id
         self.record_log(
             {
+                "log_id": log_id,
                 "kind": "proactive",
                 "status": "react" if result["should_react"] else "quiet",
+                "bubble_status": "pending" if (result["should_react"] and result["summary"]) else None,
+                "bubble_shown": False if (result["should_react"] and result["summary"]) else None,
                 "frame_id": frame_id,
                 "wow_version": wow_version if use_wow else None,
                 "wow_state": parsed.get("wow_state") if use_wow else None,
@@ -1488,6 +1548,20 @@ def make_handler(ctx: VisionServiceContext, server_ref: list[ThreadingHTTPServer
                             "event": ev,
                         },
                     )
+                elif path_only == "/v1/vision/logs/outcome":
+                    raw_lat = body.get("latency_ms")
+                    lat_val = float(raw_lat) if isinstance(raw_lat, (int, float)) else None
+                    updated = ctx.update_log_bubble_outcome(
+                        log_id=str(body.get("log_id") or ""),
+                        frame_id=str(body.get("frame_id") or ""),
+                        status=str(body.get("status") or ""),
+                        reason=str(body.get("reason") or ""),
+                        reply=str(body.get("reply") or ""),
+                        model_used=str(body.get("model_used") or ""),
+                        latency_ms=lat_val,
+                        reaction_id=str(body.get("reaction_id") or ""),
+                    )
+                    self._send_json(200, {"ok": True, "updated": updated})
                 elif path_only == "/v1/vision/stream/test-once":
                     force_s2 = bool(body.get("force_stage2", False))
                     res = ctx.stream_watcher.run_single_tick(force_scout=True, force_stage2=force_s2)

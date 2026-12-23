@@ -5,6 +5,7 @@ import json
 import logging
 import threading
 import time
+import uuid
 from collections import deque
 from pathlib import Path
 from typing import Any, Callable
@@ -1256,8 +1257,11 @@ class StreamWatcher:
                 except Exception:
                     state_delta_text = ""
 
+            log_id = f"lg_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}"
             event_payload: dict[str, Any] = {
                 "ok": True,
+                "log_id": log_id,
+                "frame_id": frame_id,
                 "source": "stream_single_pass" if use_single_pass else "stream_2stage",
                 "should_react": should_react,
                 "bypass_cooldown": bypass_cooldown,
@@ -1307,11 +1311,15 @@ class StreamWatcher:
                         "ts": time.strftime("%H:%M:%S"),
                     }
 
+            will_emit_event = bool(event_payload["should_react"] and final_summary)
             ctx.record_log(
                 {
+                    "log_id": log_id,
                     "kind": "proactive",
                     "source": "stream_2stage",
                     "status": "react" if event_payload["should_react"] else "quiet",
+                    "bubble_status": "pending" if will_emit_event else None,
+                    "bubble_shown": False if will_emit_event else None,
                     "frame_id": frame_id,
                     "wow_version": wow_version if use_wow else None,
                     "wow_state": parsed.get("wow_state") if use_wow else None,

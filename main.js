@@ -1106,6 +1106,16 @@ ipcMain.handle('vision:local-react', (event, payload) => {
   return visionService.generateLocalScreenReaction(payload || {});
 });
 
+ipcMain.handle('vision:report-outcome', (event, payload) => {
+  if (!assertTrustedIpcSender(event)) {
+    throw new Error('未授權的 IPC 呼叫來源');
+  }
+  if (!visionService || typeof visionService.reportProactiveOutcome !== 'function') {
+    return { ok: false };
+  }
+  return visionService.reportProactiveOutcome(payload || {});
+});
+
 ipcMain.handle('vision:atlas-job-complete', (event, payload) => {
   if (!assertTrustedIpcSender(event)) {
     throw new Error('未授權的 IPC 呼叫來源');

@@ -1405,6 +1405,8 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow, docum
           recordObservation(identity, sidecarRes.summary || '', keywords);
           return {
             ok: true,
+            log_id: typeof sidecarRes.log_id === 'string' ? sidecarRes.log_id : '',
+            frame_id: typeof sidecarRes.frame_id === 'string' ? sidecarRes.frame_id : '',
             should_react: force ? true : Boolean(sidecarRes.should_react),
             sensitivity: config.proactiveSensitivity,
             app_title: sidecarRes.app_title || '',
@@ -1565,6 +1567,8 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow, docum
       active: streamWatcherActiveFlag,
       event: {
         ok: true,
+        log_id: typeof ev.log_id === 'string' ? ev.log_id : '',
+        frame_id: typeof ev.frame_id === 'string' ? ev.frame_id : '',
         source: ev.source || 'stream_single_pass',
         should_react: Boolean(ev.should_react),
         bypass_cooldown: Boolean(ev.bypass_cooldown),
@@ -1635,9 +1639,6 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow, docum
       : hkHour < 18 ? '下午'
       : hkHour < 22 ? '晚間'
       : '深夜';
-    const unansweredCount = Number.isFinite(Number(payload.unanswered_reaction_count))
-      ? Math.max(0, Math.min(20, Math.round(Number(payload.unanswered_reaction_count))))
-      : 0;
     const sceneType = typeof payload.scene_type === 'string' ? payload.scene_type.trim() : '';
     const stateDelta = typeof payload.state_delta === 'string' ? payload.state_delta.trim().slice(0, 200) : '';
     const ocrExcerpt = typeof payload.ocr_excerpt === 'string' ? payload.ocr_excerpt.trim().slice(0, 400) : '';
@@ -1656,9 +1657,6 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow, docum
       cantoneseRule,
       extraRule,
       `香港時間：${hkHm}（${hkPeriod}）。`,
-      !payload.force && unansweredCount >= 2
-        ? `主人已連續 ${unansweredCount} 次未理你，多半忙緊；除非嚴重報錯／陣亡，否則優先設 should_react=false，或只講 1 句唔使覆嘅低壓短句（禁拋問句）。`
-        : '',
       '只可根據畫面實證／OCR 作反應，絕不捏造，亦唔好重複自己上次講過嘅意思或同一個語尾。',
       '嚴格只輸出 JSON：{"should_react": true或false, "reply": "自然香港廣東話口語", "emotion": "idle|happy|thinking|sleepy|caring", "assist_type": "none|web_search|explain_error|summarize|game_guide", "quick_action": {"label": "按鈕字", "prompt": "安全查詢"} 或 null}',
     ]
@@ -1824,6 +1822,32 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow, docum
     );
   }
 
+  async function reportProactiveOutcome(payload = {}) {
+    try {
+      const logId = typeof payload.log_id === 'string' ? payload.log_id.trim() : '';
+      const frameId = typeof payload.frame_id === 'string' ? payload.frame_id.trim() : '';
+      if (!logId && !frameId) {
+        return { ok: false, skipped: true };
+      }
+      return await gpuSidecar.postJson(
+        '/v1/vision/logs/outcome',
+        {
+          log_id: logId,
+          frame_id: frameId,
+          status: typeof payload.status === 'string' ? payload.status : 'skipped',
+          reason: typeof payload.reason === 'string' ? payload.reason.slice(0, 160) : '',
+          reply: typeof payload.reply === 'string' ? payload.reply.slice(0, 200) : '',
+          model_used: typeof payload.model_used === 'string' ? payload.model_used.slice(0, 64) : '',
+          latency_ms: typeof payload.latency_ms === 'number' && Number.isFinite(payload.latency_ms) ? payload.latency_ms : undefined,
+          reaction_id: typeof payload.reaction_id === 'string' ? payload.reaction_id.slice(0, 64) : '',
+        },
+        2000
+      );
+    } catch {
+      return { ok: false };
+    }
+  }
+
   // Ensure local vision-app-hints.json exists on startup & pre-warm whichever companion mode is active
   try {
     const startupCfg = getVisionConfig();
@@ -1850,6 +1874,7 @@ function createScreenVisionService({ getConfig, saveConfig, getMainWindow, docum
     syncStreamWatcher,
     setProactivePaused,
     pollStreamEvent,
+    reportProactiveOutcome,
     isStreamWatcherActive,
     popAtlasJob,
     getGameForegroundState,

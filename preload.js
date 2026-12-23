@@ -46,6 +46,7 @@ contextBridge.exposeInMainWorld('electronPet', {
   getPetStylePrompt: () => ipcRenderer.invoke('vision:get-pet-style-prompt'),
   testProactiveVision: () => ipcRenderer.invoke('vision:test-proactive'),
   generateLocalScreenReaction: (payload) => ipcRenderer.invoke('vision:local-react', payload || {}),
+  reportProactiveOutcome: (payload) => ipcRenderer.invoke('vision:report-outcome', payload || {}),
   onProactiveVisionCandidate: (cb) => subscribeChannel('vision:proactive-candidate', cb),
   onVisionConfigUpdated: (cb) => subscribeChannel('vision:config-updated', cb),
   onGamePerfMode: (cb) => subscribeChannel('pet:game-perf-mode', cb),

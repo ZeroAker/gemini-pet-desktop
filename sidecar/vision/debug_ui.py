@@ -38,6 +38,12 @@ DEBUG_HTML = """<!DOCTYPE html>
     .b-pass { background: rgba(130,150,190,0.16); color: #a7b7d9; }
     .b-skipped_static { background: rgba(255,255,255,0.08); color: #9aa7c7; }
     .b-blocked { background: rgba(231,76,60,0.22); color: #ff7675; }
+    .b-bubble-shown { background: rgba(46,204,113,0.32); color: #b8ffda; border: 1px solid rgba(46,204,113,0.65); }
+    .b-bubble-quiet { background: rgba(245,190,65,0.18); color: #ffd76a; border: 1px solid rgba(245,190,65,0.4); }
+    .b-bubble-skipped { background: rgba(160,174,205,0.18); color: #c7d2ea; border: 1px solid rgba(160,174,205,0.38); }
+    .b-bubble-error { background: rgba(231,76,60,0.26); color: #ffb3b0; border: 1px solid rgba(231,76,60,0.55); }
+    .b-bubble-pending { background: rgba(116,185,255,0.12); color: #9fcfff; border: 1px dashed rgba(116,185,255,0.45); }
+    .bubble-reply-box { font-size: 13px; color: #eafff2; background: rgba(46,204,113,0.12); border-left: 3px solid #2ecc71; padding: 6px 10px; margin: 6px 0 8px; border-radius: 5px; line-height: 1.45; }
     .filter-bar { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
     .filter-btn { background: rgba(255,255,255,0.05); color: #b5c3e3; border: 1px solid rgba(255,255,255,0.12); border-radius: 999px; padding: 5px 12px; font-size: 12px; cursor: pointer; }
     .filter-btn.active { background: rgba(116,185,255,0.24); color: #fff; border-color: rgba(116,185,255,0.65); font-weight: 600; }
@@ -125,6 +131,8 @@ DEBUG_HTML = """<!DOCTYPE html>
       <span class="meta" style="align-self:center;">狀態（可多選）：</span>
       <button type="button" class="filter-btn active" data-status="all">全部狀態</button>
       <button type="button" class="filter-btn" data-status="react">🟢 REACT <span id="stCnt_react"></span></button>
+      <button type="button" class="filter-btn" data-status="bubble_shown">💬 已彈 BUBBLE <span id="stCnt_bubble_shown"></span></button>
+      <button type="button" class="filter-btn" data-status="bubble_missed">🚫 REACT 未彈 <span id="stCnt_bubble_missed"></span></button>
       <button type="button" class="filter-btn" data-status="trigger">⚡ TRIGGER <span id="stCnt_trigger"></span></button>
       <button type="button" class="filter-btn" data-status="pass">⚪ PASS <span id="stCnt_pass"></span></button>
       <button type="button" class="filter-btn" data-status="quiet">🔵 QUIET <span id="stCnt_quiet"></span></button>
@@ -788,10 +796,12 @@ DEBUG_HTML = """<!DOCTYPE html>
         .map((it, origIdx) => ({ it, origIdx }))
         .filter(({ it }) => activeLogFilter === 'all' || (it.kind || '') === activeLogFilter);
 
-      const stCounts = { react: 0, trigger: 0, pass: 0, quiet: 0, ok: 0, skipped_static: 0, blocked: 0 };
+      const stCounts = { react: 0, bubble_shown: 0, bubble_missed: 0, trigger: 0, pass: 0, quiet: 0, ok: 0, skipped_static: 0, blocked: 0 };
       kindMatched.forEach(({ it }) => {
         const s = String(it.status || '').toLowerCase();
         if (s in stCounts) stCounts[s] += 1;
+        if (it.bubble_status === 'shown') stCounts.bubble_shown += 1;
+        if (s === 'react' && it.bubble_status && it.bubble_status !== 'shown' && it.bubble_status !== 'pending') stCounts.bubble_missed += 1;
       });
       Object.entries(stCounts).forEach(([k, v]) => {
         const el = document.getElementById('stCnt_' + k);
@@ -800,11 +810,17 @@ DEBUG_HTML = """<!DOCTYPE html>
 
       const filtered = activeStatusFilters.size === 0
         ? kindMatched
-        : kindMatched.filter(({ it }) => activeStatusFilters.has(String(it.status || '').toLowerCase()));
+        : kindMatched.filter(({ it }) => {
+            const s = String(it.status || '').toLowerCase();
+            if (activeStatusFilters.has(s)) return true;
+            if (activeStatusFilters.has('bubble_shown') && it.bubble_status === 'shown') return true;
+            if (activeStatusFilters.has('bubble_missed') && s === 'react' && it.bubble_status && it.bubble_status !== 'shown' && it.bubble_status !== 'pending') return true;
+            return false;
+          });
 
       if (!force && isUserInteractingInside(logList)) return;
       const logsSig = activeLogFilter + '|' + Array.from(activeStatusFilters).sort().join(',') + '|' +
-        filtered.map(({ it }) => `${it.ts}|${it.kind}|${it.status}|${it.frame_id || ''}|${it.elapsed_ms || ''}|${(it.summary || '').slice(0, 24)}`).join(';');
+        filtered.map(({ it }) => `${it.ts}|${it.kind}|${it.status}|${it.bubble_status || ''}|${it.bubble_reason || ''}|${(it.bubble_reply || '').slice(0, 16)}|${it.frame_id || ''}|${it.elapsed_ms || ''}|${(it.summary || '').slice(0, 24)}`).join(';');
       if (!force && logsSig === lastLogsRenderSig) return;
       lastLogsRenderSig = logsSig;
 
@@ -863,10 +879,29 @@ DEBUG_HTML = """<!DOCTYPE html>
         const scoutBadge = it.kind === 'proactive' && it.scout_event
           ? `<span class="badge b-trigger">⚡ 由 STREAM 觸發: ${esc(it.scout_event)} (${esc(it.scout_ms || 0)}ms · ${esc(it.scout_mode || '')})</span>`
           : (it.kind === 'stream' && it.scout_mode ? `<span class="badge b-quiet">${esc(it.scout_mode)}</span>` : '');
+        const bStatus = String(it.bubble_status || '');
+        const bReason = it.bubble_reason ? `：${esc(it.bubble_reason)}` : '';
+        const bMeta = [it.bubble_model, it.bubble_latency_ms ? `${it.bubble_latency_ms}ms` : ''].filter(Boolean).join(' · ');
+        let bubbleBadge = '';
+        if (bStatus === 'shown') {
+          bubbleBadge = `<span class="badge b-bubble-shown" title="${esc(bMeta)}">💬 BUBBLE 已彈出${bMeta ? ' (' + esc(bMeta) + ')' : ''}</span>`;
+        } else if (bStatus === 'ai_quiet') {
+          bubbleBadge = `<span class="badge b-bubble-quiet" title="雲端/本地反應模型決定唔搭嗲${bReason}">🤫 未彈 BUBBLE (AI 靜音${bReason})</span>`;
+        } else if (bStatus === 'skipped') {
+          bubbleBadge = `<span class="badge b-bubble-skipped" title="桌面端略過彈出${bReason}">⏭️ 未彈 BUBBLE${bReason}</span>`;
+        } else if (bStatus === 'error') {
+          bubbleBadge = `<span class="badge b-bubble-error" title="彈出失敗${bReason}">⚠️ BUBBLE 失敗${bReason}</span>`;
+        } else if (bStatus === 'pending') {
+          bubbleBadge = `<span class="badge b-bubble-pending" title="已交畀桌面端等候 BFF 回覆（舊版未回報亦會停留在此）">⏳ BUBBLE 待回報</span>`;
+        }
+        const bubbleReplyBox = (bStatus === 'shown' && it.bubble_reply)
+          ? `<div class="bubble-reply-box">💬 實際彈出：${esc(it.bubble_reply)}</div>`
+          : '';
         return `<div class="card">
           <div class="row">
             <span class="meta">${esc(it.ts)}</span>
             <span class="badge b-${esc(it.status)}">${esc((it.kind || '').toUpperCase())} · ${esc((it.status || '').toUpperCase())}</span>
+            ${bubbleBadge}
             ${it.wow_version ? `<span class="badge b-wow">⚔️ WoW ${esc(it.wow_version.toUpperCase())}</span>` : ''}
             ${scoutBadge}
             ${it.hint_matched ? `<span class="badge b-quiet">🏷️ ${esc(it.hint_matched)}</span>` : ''}
@@ -882,6 +917,7 @@ DEBUG_HTML = """<!DOCTYPE html>
           ${ocrBox}
           ${evs}
           ${body}
+          ${bubbleReplyBox}
           ${kws ? `<div class="kws">${kws}</div>` : ''}
         </div>`;
       }).join('');
