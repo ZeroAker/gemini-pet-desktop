@@ -210,6 +210,18 @@ function buildSettingsHtml(initialSettings, defaults) {
           <input id="gazeRadiusRange" type="range" min="100" max="500" step="10" style="margin-bottom:0;" />
         </div>
       </div>
+
+      <div class="section no-drag">
+        <div class="section-top">
+          <span class="section-title">👗 服飾造型</span>
+          <span class="value-badge" id="outfitVal">原裝</span>
+        </div>
+        <div class="presets" id="outfitPresets">
+          <button type="button" class="preset-btn" data-outfit="default">✨ 原裝</button>
+          <button type="button" class="preset-btn" data-outfit="xmas">🎄 聖誕裝</button>
+          <button type="button" class="preset-btn" id="mustacheToggleBtn">🎅 白色鬍鬚</button>
+        </div>
+      </div>
     </div>
 
     <div class="no-drag">
@@ -239,6 +251,10 @@ function buildSettingsHtml(initialSettings, defaults) {
     const gazeRadiusRange = document.getElementById('gazeRadiusRange');
     const gazeRadiusVal = document.getElementById('gazeRadiusVal');
     const GAZE_LABELS = { global: '全局追蹤', hover: '靠近本體', off: '已關閉' };
+
+    const outfitVal = document.getElementById('outfitVal');
+    const outfitPresetBtns = Array.from(document.querySelectorAll('#outfitPresets .preset-btn[data-outfit]'));
+    const mustacheToggleBtn = document.getElementById('mustacheToggleBtn');
 
     const statusMsg = document.getElementById('statusMsg');
     const resetBtn = document.getElementById('resetBtn');
@@ -277,6 +293,16 @@ function buildSettingsHtml(initialSettings, defaults) {
       gazeRadiusVal.textContent = radius + 'px';
       gazeRadiusBox.style.opacity = mode === 'hover' ? '1' : '0.45';
       gazeRadiusRange.disabled = mode !== 'hover';
+
+      const outfit = current.outfitMode === 'xmas' ? 'xmas' : 'default';
+      const mustacheOn = typeof current.xmasMustache === 'boolean' ? current.xmasMustache : true;
+      outfitVal.textContent = outfit === 'xmas' ? (mustacheOn ? '聖誕裝＋鬍鬚' : '聖誕裝') : '原裝';
+      outfitPresetBtns.forEach((btn) => {
+        btn.classList.toggle('active', btn.getAttribute('data-outfit') === outfit);
+      });
+      mustacheToggleBtn.classList.toggle('active', outfit === 'xmas' && mustacheOn);
+      mustacheToggleBtn.disabled = outfit !== 'xmas';
+      mustacheToggleBtn.style.opacity = outfit === 'xmas' ? '1' : '0.45';
     }
 
     async function persist(next, msg) {
@@ -324,6 +350,21 @@ function buildSettingsHtml(initialSettings, defaults) {
       render();
       window.electronPet.saveSettings(current);
     });
+
+    outfitPresetBtns.forEach((btn) => {
+      btn.onclick = () => {
+        const nextOutfit = btn.getAttribute('data-outfit') === 'xmas' ? 'xmas' : 'default';
+        current.outfitMode = nextOutfit;
+        persist(current, nextOutfit === 'xmas' ? '已換上聖誕服飾 🎄' : '已換回原裝 ✨');
+      };
+    });
+
+    mustacheToggleBtn.onclick = () => {
+      if (current.outfitMode !== 'xmas') return;
+      const curMustache = typeof current.xmasMustache === 'boolean' ? current.xmasMustache : true;
+      current.xmasMustache = !curMustache;
+      persist(current, current.xmasMustache ? '已戴上白色鬍鬚 🎅' : '已除下白色鬍鬚');
+    };
 
     resetBtn.onclick = async () => {
       current = await window.electronPet.resetSettings();

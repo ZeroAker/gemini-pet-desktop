@@ -11,7 +11,7 @@ const PET_HEIGHT = 730;
 const SETUP_WIDTH = 440;
 const SETUP_HEIGHT = 420;
 const SETTINGS_WIDTH = 440;
-const SETTINGS_HEIGHT = 615;
+const SETTINGS_HEIGHT = 700;
 // 暫時停用本機電腦操控權限（含 IPC 與動作執行服務）；待功能完善後改回 true 即可重新啟用
 const DESKTOP_CONTROL_ENABLED = false;
 const DEFAULT_SETTINGS = Object.freeze({
@@ -19,6 +19,8 @@ const DEFAULT_SETTINGS = Object.freeze({
   bubbleScale: 1,
   gazeTrackingMode: 'global',
   gazeRadius: 220,
+  outfitMode: 'default',
+  xmasMustache: true,
 });
 const LIVE2D_ASSETS_DIR = path.join(__dirname, 'assets', 'live2d');
 const LIVE2D_REQUIRED_FILES = Object.freeze({
@@ -208,6 +210,10 @@ function sanitizeGazeRadius(raw) {
   return Math.round(Math.min(500, Math.max(100, num)) / 10) * 10;
 }
 
+function sanitizeOutfitMode(raw) {
+  return String(raw || '').toLowerCase().trim() === 'xmas' ? 'xmas' : 'default';
+}
+
 function sanitizeSettings(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
   return {
@@ -215,6 +221,8 @@ function sanitizeSettings(raw) {
     bubbleScale: clampScale(src.bubbleScale, 0.6, 1.8, DEFAULT_SETTINGS.bubbleScale),
     gazeTrackingMode: sanitizeGazeTrackingMode(src.gazeTrackingMode),
     gazeRadius: sanitizeGazeRadius(src.gazeRadius),
+    outfitMode: sanitizeOutfitMode(src.outfitMode),
+    xmasMustache: typeof src.xmasMustache === 'boolean' ? src.xmasMustache : DEFAULT_SETTINGS.xmasMustache,
   };
 }
 
