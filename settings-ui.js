@@ -199,8 +199,15 @@ function buildSettingsHtml(initialSettings, defaults) {
         </div>
         <div class="presets" id="gazePresets">
           <button type="button" class="preset-btn" data-gaze="global">🌐 全局追蹤</button>
-          <button type="button" class="preset-btn" data-gaze="hover">🐾 視窗內</button>
+          <button type="button" class="preset-btn" data-gaze="hover">🐾 靠近本體</button>
           <button type="button" class="preset-btn" data-gaze="off">⏸️ 關閉</button>
+        </div>
+        <div id="gazeRadiusBox" style="margin-top:11px;">
+          <div class="section-top" style="margin-bottom:6px;">
+            <span class="section-title" style="font-size:12px;color:#b7c0d9;">📏 靠近本體感應半徑（隨大小縮放）</span>
+            <span class="value-badge" id="gazeRadiusVal">220px</span>
+          </div>
+          <input id="gazeRadiusRange" type="range" min="100" max="500" step="10" style="margin-bottom:0;" />
         </div>
       </div>
     </div>
@@ -228,7 +235,10 @@ function buildSettingsHtml(initialSettings, defaults) {
 
     const gazeVal = document.getElementById('gazeVal');
     const gazePresetBtns = Array.from(document.querySelectorAll('#gazePresets .preset-btn'));
-    const GAZE_LABELS = { global: '全局追蹤', hover: '視窗內追蹤', off: '已關閉' };
+    const gazeRadiusBox = document.getElementById('gazeRadiusBox');
+    const gazeRadiusRange = document.getElementById('gazeRadiusRange');
+    const gazeRadiusVal = document.getElementById('gazeRadiusVal');
+    const GAZE_LABELS = { global: '全局追蹤', hover: '靠近本體', off: '已關閉' };
 
     const statusMsg = document.getElementById('statusMsg');
     const resetBtn = document.getElementById('resetBtn');
@@ -258,10 +268,15 @@ function buildSettingsHtml(initialSettings, defaults) {
       const mode = (current.gazeTrackingMode === 'hover' || current.gazeTrackingMode === 'off')
         ? current.gazeTrackingMode
         : 'global';
+      const radius = Number.isFinite(Number(current.gazeRadius)) ? Math.round(Number(current.gazeRadius)) : (DEFAULTS.gazeRadius || 220);
       gazeVal.textContent = GAZE_LABELS[mode] || '全局追蹤';
       gazePresetBtns.forEach((btn) => {
         btn.classList.toggle('active', btn.getAttribute('data-gaze') === mode);
       });
+      gazeRadiusRange.value = String(radius);
+      gazeRadiusVal.textContent = radius + 'px';
+      gazeRadiusBox.style.opacity = mode === 'hover' ? '1' : '0.45';
+      gazeRadiusRange.disabled = mode !== 'hover';
     }
 
     async function persist(next, msg) {
@@ -302,6 +317,12 @@ function buildSettingsHtml(initialSettings, defaults) {
         current.gazeTrackingMode = mode;
         persist(current, '已套用視線追蹤：' + (GAZE_LABELS[mode] || '全局追蹤'));
       };
+    });
+
+    gazeRadiusRange.addEventListener('input', () => {
+      current.gazeRadius = Number(gazeRadiusRange.value);
+      render();
+      window.electronPet.saveSettings(current);
     });
 
     resetBtn.onclick = async () => {
