@@ -371,9 +371,12 @@ class StreamWatcher:
         self._scene_fingerprints: dict[str, float] = {}
         self._scene_dwell_key: str = ""
         self._scene_dwell_since: float = 0.0
+        self._scene_session_key: str = ""
+        self._scene_session_since: float = 0.0
         self._scene_scroll_seen: bool = False
         self._last_ocr_scan_at: float = 0.0
         self._last_error_bypass_at: float = 0.0
+        self._last_error_log_at: float = 0.0
         self._prev_atlas_summary: dict[str, Any] | None = None
 
         self._stats: dict[str, Any] = {
@@ -532,8 +535,25 @@ class StreamWatcher:
                     self.run_single_tick(force_scout=False, force_stage2=False)
                 except Exception as exc:
                     logger.warning("StreamWatcher tick error: %s", exc)
+                    err_msg = str(exc)[:220]
+                    now_err = time.time()
+                    should_log_err = (now_err - self._last_error_log_at) >= 30.0
                     with self._lock:
-                        self._stats["last_error"] = str(exc)[:180]
+                        self._stats["last_error"] = err_msg
+                        self._stats["last_skip_reason"] = "error"
+                    if should_log_err:
+                        self._last_error_log_at = now_err
+                        try:
+                            ctx = self._ctx_getter()
+                            ctx.record_stream_log(
+                                {
+                                    "kind": "stream",
+                                    "status": "error",
+                                    "summary": f"串流推論錯誤：{err_msg}",
+                                }
+                            )
+                        except Exception:
+                            pass
                 if self._last_was_settling:
                     wait_sec = 0.65
                 elif self._last_was_non_wow_game and self._last_in_cooldown:
@@ -623,6 +643,10 @@ class StreamWatcher:
                 decision.foreground_title,
             )
             if not is_game_foreground:
+                session_key = f"{scene_policy.scene_type}|{(decision.foreground_process or '').lower()}"
+                if session_key != self._scene_session_key:
+                    self._scene_session_key = session_key
+                    self._scene_session_since = now_ts
                 if scene_dwell_fp != self._scene_dwell_key:
                     self._scene_dwell_key = scene_dwell_fp
                     self._scene_dwell_since = now_ts
@@ -630,6 +654,8 @@ class StreamWatcher:
             else:
                 self._scene_dwell_key = ""
                 self._scene_dwell_since = 0.0
+                self._scene_session_key = ""
+                self._scene_session_since = 0.0
                 self._scene_scroll_seen = False
 
             # Window-switch settle/debounce: wait settle_sec after Alt-Tab/focus switch before capturing!
@@ -845,8 +871,9 @@ class StreamWatcher:
                         self._stats["last_skip_reason"] = f"cooldown:{scene_policy.scene_type}"
                     return {"ok": True, "stage": "skipped_cooldown", "scene_type": scene_policy.scene_type}
                 if scene_policy.quiet_by_default and sensitivity != "chatty":
-                    # Terminal/IDE/Chat stay quiet during routine work (coding_ide allows a gentle check-in after >=20 real mins)
-                    allow_long_session_checkin = scene_policy.scene_type == "coding_ide" and dwell_elapsed >= 1200.0
+                    # Terminal/IDE/Chat stay quiet during routine work (coding_ide allows a gentle check-in after >=20 real mins in the IDE, even across file tab switches)
+                    session_elapsed = max(0.0, now_ts - self._scene_session_since) if self._scene_session_since > 0 else 0.0
+                    allow_long_session_checkin = scene_policy.scene_type == "coding_ide" and session_elapsed >= 1200.0
                     if not allow_long_session_checkin:
                         with self._lock:
                             self._stats["skipped_static"] += 1
@@ -863,9 +890,10 @@ class StreamWatcher:
                     return {"ok": True, "stage": "skipped_await_scroll", "scene_type": scene_policy.scene_type}
 
             # Gate 1: Static screen skip (0 GPU LLM cost — unless Bridge/error detected or non-game dwell just matured!)
+            session_elapsed_g1 = max(0.0, now_ts - self._scene_session_since) if self._scene_session_since > 0 else 0.0
             non_game_dwell_ready = (
                 (not is_game_foreground)
-                and (not scene_policy.quiet_by_default or dwell_elapsed >= 1200.0)
+                and (not scene_policy.quiet_by_default or (scene_policy.scene_type == "coding_ide" and session_elapsed_g1 >= 1200.0))
                 and dwell_elapsed >= scene_policy.dwell_sec
                 and (not scene_policy.require_change_after_dwell or self._scene_scroll_seen)
                 and (active_scene_fp not in self._scene_fingerprints)

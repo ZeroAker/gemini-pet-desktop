@@ -151,9 +151,9 @@ SENSITIVITY_RULES: dict[str, str] = {
         "ONLY set should_react=false if the screen is completely blank, black, locked, or unreadable."
     ),
     "balanced": (
-        "REACTION POLICY (BALANCED): Quiet by default. Set should_react=true ONLY for genuinely noteworthy or helpful moments: "
-        "errors/crashes/build failures, boss/combat highlights or game setbacks, a distinct new video/article topic, product/price comparison, or meaningful scene shifts. "
-        "Set should_react=false for routine code editing/typing, static unchanged web pages, loading/transition screens, empty desktop, or routine OS dialogs."
+        "REACTION POLICY (BALANCED): Set should_react=true for genuinely interesting or helpful moments: "
+        "errors/crashes/build failures, active gameplay/combat/bosses/notable visuals or setbacks, a distinct new video/article topic, product/price comparison, or clear scene changes. "
+        "Set should_react=false ONLY for routine plain code typing, empty desktop, blank/loading/transition screens, or totally uninteresting OS dialogs."
     ),
     "quiet": (
         "REACTION POLICY (QUIET): ONLY set should_react=true for obvious errors/crashes, completed tasks/popups, "
@@ -294,7 +294,7 @@ class LocalVlmClient:
         use_legacy_prefill = (not self.config.think) and self._is_legacy_qwen3_model(model_name)
         num_predict = max(64, int(num_predict_override or self.config.num_predict))
 
-        def build_payload(include_think_flag: bool) -> dict[str, Any]:
+        def build_payload(include_think_flag: bool, ctx_override: int | None = None) -> dict[str, Any]:
             sys_text = ("/no_think\n" + system_prompt) if use_legacy_prefill else system_prompt
             messages: list[dict[str, Any]] = [{"role": "system", "content": sys_text}]
             if few_shot_messages:
@@ -303,11 +303,12 @@ class LocalVlmClient:
             if use_legacy_prefill and include_think_flag:
                 messages.append({"role": "assistant", "content": "<think>\n\n</think>\n"})
 
-            num_ctx = (
-                max(1024, int(num_ctx_override))
+            base_ctx = (
+                max(2048, int(num_ctx_override))
                 if num_ctx_override
-                else (4096 if few_shot_messages else 2048)
+                else (6144 if few_shot_messages else 4096)
             )
+            num_ctx = max(base_ctx, int(ctx_override)) if ctx_override else base_ctx
             body: dict[str, Any] = {
                 "model": model_name,
                 "stream": False,
@@ -325,10 +326,16 @@ class LocalVlmClient:
             return body
 
         t0 = time.perf_counter()
-        resp = self._client.post(url, json=build_payload(True))
+        use_think_flag = True
+        resp = self._client.post(url, json=build_payload(use_think_flag))
         if resp.status_code == 400 and "think" in resp.text.lower():
-            resp = self._client.post(url, json=build_payload(False))
-        resp.raise_for_status()
+            use_think_flag = False
+            resp = self._client.post(url, json=build_payload(use_think_flag))
+        if resp.status_code == 400 and any(k in resp.text.lower() for k in ("context size", "exceeds", "n_ctx")):
+            resp = self._client.post(url, json=build_payload(use_think_flag, ctx_override=8192))
+        if resp.status_code >= 400:
+            err_detail = (resp.text or "").strip().replace("\n", " ")[:240]
+            raise RuntimeError(f"Ollama HTTP {resp.status_code}: {err_detail}")
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
         data = resp.json()
@@ -539,7 +546,7 @@ class LocalVlmClient:
             schema=GAME_PROACTIVE_SCHEMA if is_game_mode else PROACTIVE_SCHEMA,
             few_shot_messages=few_shot_msgs or None,
             num_predict_override=effective_num_predict,
-            num_ctx_override=2048 if (fast_mode and not ocr_clean) else None,
+            num_ctx_override=None,
             ollama_url_override=ollama_url,
             model_override=model,
         )
