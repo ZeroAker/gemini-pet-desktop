@@ -1009,8 +1009,9 @@ def build_bridge_instant_raw_state(
         summary = f"主人「{p_name}」{role_tag}{zone_tag}（{group_tag}）啱啱角色陣亡變咗靈魂{tgt_tag}！"
     elif event_type == "tank_lost_aggro":
         mood_hint = "excited"
+        tot_label = f"隊友「{tot_name}」" if (tot_name and tot_name != "隊友") else "隊友"
         highlight = f"甩仇恨／隊友OT（{tot_name or '隊友'}）"
-        summary = f"甩仇恨／隊友OT！主人係坦克{role_tag}{zone_tag}（{group_tag}），但敵人【{t_name or 'Boss'}】轉頭打緊隊友「{tot_name or '隊友'}」，要快啲嘲諷拉返住！"
+        summary = f"甩仇恨／隊友OT！主人係坦克{role_tag}{zone_tag}（{group_tag}），但敵人【{t_name or 'Boss'}】轉頭打緊{tot_label}，要快啲嘲諷拉返住！"
     elif event_type == "ot_aggro":
         mood_hint = "excited"
         highlight = f"輸出/治療 OT 警告（{t_name or '敵人'}）"

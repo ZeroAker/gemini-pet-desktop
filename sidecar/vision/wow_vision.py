@@ -270,13 +270,48 @@ def derive_wow_pacing(state: dict[str, Any]) -> tuple[str, str]:
 _PLAIN_BG_VISUAL_RE = re.compile(r"^(?:角色)?(?:站立|企喺|處於|停留)(?:在|喺)?[^，。]{0,12}(?:前面|附近|旁邊)?[。.]?$")
 
 
+def _extract_bigrams(text: str) -> set[str]:
+    clean = re.sub(r"[\s，,。；;：:！!？?()（）「」『』【】\[\]·、~～]+", "", (text or "").lower())
+    if len(clean) < 2:
+        return set()
+    return {clean[i : i + 2] for i in range(len(clean) - 1)}
+
+
 def _should_fuse_visual_scene(summary: str, visual_scene: str) -> bool:
     vs = (visual_scene or "").strip()
     if len(vs) < 8 or _PLAIN_BG_VISUAL_RE.match(vs):
         return False
     if vs[:10] in summary:
         return False
+    vs_bi = _extract_bigrams(vs)
+    if vs_bi:
+        sum_bi = _extract_bigrams(summary)
+        overlap = len(vs_bi & sum_bi) / len(vs_bi)
+        if overlap >= 0.55:
+            return False
     return len(summary) + len(vs) + 1 <= 215
+
+
+_DUP_TEAMMATE_RE = re.compile(r"隊友\s*[「『\"']隊友[」』\"']")
+
+
+def _sanitize_wow_role_text(text: str, player_name: str) -> str:
+    """Fix awkward '隊友「隊友」' placeholders and self-name mislabelled as '隊友 <player>'."""
+    s = (text or "").strip()
+    if not s:
+        return ""
+    s = _DUP_TEAMMATE_RE.sub("隊友", s)
+    pname = (player_name or "").strip()
+    if len(pname) >= 2:
+        # Handle both full name (e.g. "Prayer Xz") and first token if distinct enough (>= 4 ASCII chars)
+        candidates = [pname]
+        first_tok = pname.split()[0]
+        if len(first_tok) >= 4 and first_tok.lower() != pname.lower():
+            candidates.append(first_tok)
+        for cand in candidates:
+            pat = re.compile(rf"隊友\s*{re.escape(cand)}(?![A-Za-z0-9])", re.IGNORECASE)
+            s = pat.sub(cand, s)
+    return s
 
 
 def sanitize_wow_structured_state(raw: Any) -> dict[str, Any]:
@@ -1587,14 +1622,17 @@ def reconcile_wow_output(
             tot_str = f" → 目標:{tot_name}"
         evidence.append(f"目標{label_k}：{te['name']}{hp_str}{tot_str}")
 
-    visual_scene = str(state.get("visual_scene") or "").strip()
+    visual_scene = _sanitize_wow_role_text(str(state.get("visual_scene") or ""), ps.get("name", ""))
+    state["visual_scene"] = visual_scene
     if visual_scene:
         evidence.append(f"畫面所見：{visual_scene}")
 
-    if state["highlight_event"]:
-        evidence.append(f"重點：{state['highlight_event']}")
+    hl_clean = _sanitize_wow_role_text(state["highlight_event"], ps.get("name", ""))
+    state["highlight_event"] = hl_clean
+    if hl_clean:
+        evidence.append(f"重點：{hl_clean}")
 
-    summary = state["summary"]
+    summary = _sanitize_wow_role_text(state["summary"], ps.get("name", ""))
     if not summary:
         summary = "；".join(evidence)[:200]
     elif _should_fuse_visual_scene(summary, visual_scene):
@@ -1972,7 +2010,7 @@ WOW_DUAL_TRACK_SYSTEM_PROMPT = (
     "     (a) Danger/wipe dynamics (ground red circles/fire/AoE, chaotic pulls, OT scramble) >\n"
     "     (b) Burst spell effects / boss phase visuals >\n"
     "     (c) Mount/flying/swimming/party formation >\n"
-    "     (d) Open UI panel key values (Auction House prices, Roll item quality, quest dialog choices, talent/bag/map panels) >\n"
+    "     (d) Open UI panel key values (Auction House prices, Roll item quality, quest dialog choices, talent/bag panels; SKIP routine corner minimap / small dungeon map overlays — mention map ONLY if a large full-screen world map is open for routing) >\n"
     "     (e) Scenery (if just plain static standing with nothing notable, leave `visual_scene` empty '' or ultra-brief!).\n"
     "   - If a top '4K ZOOM' strip contains [DPS] or [ALERT], read concrete DPS rankings, loot rolls, or DBM alerts into `highlight_event`.\n"
     "   - `summary` (Traditional Chinese, 1 natural concise sentence): Fuse the single most interesting Bridge fact + your `visual_scene` observation naturally (no robotic parentheses).\n"

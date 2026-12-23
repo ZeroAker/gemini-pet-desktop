@@ -158,18 +158,26 @@ _IGNORED_EXPLORER_TITLES = (
 )
 
 
+_IGNORED_WORKBENCH_TITLES = (
+    "local gpu vision workbench",
+    "多遊戲視覺認知與訓練台",
+)
+
+
 def evaluate_noise_window(
     decision: PrivacyDecision,
     *,
     min_width: int = 420,
     min_height: int = 280,
 ) -> str | None:
-    """Return a short reason string if the foreground window is an OS overlay or tiny popup."""
+    """Return a short reason string if the foreground window is an OS overlay, self debug workbench, or tiny popup."""
     proc = (decision.foreground_process or "").strip().lower()
     title_low = (decision.foreground_title or "").strip().lower()
 
     if proc in _IGNORED_SHELL_PROCESSES:
         return f"os_shell:{proc}"
+    if title_low and any(kw in title_low for kw in _IGNORED_WORKBENCH_TITLES):
+        return "self_debug_workbench"
     if proc == "explorer.exe" and title_low:
         clean_t = title_low.rstrip("。.! ")
         for kw in _IGNORED_EXPLORER_TITLES:
