@@ -31,8 +31,9 @@ BRIDGE_URGENT_INSTANT_EVENTS = frozenset(
     {"player_death", "ot_aggro", "tank_lost_aggro", "low_hp", "party_death"}
 )
 BRIDGE_OT_EVENTS = frozenset({"ot_aggro", "tank_lost_aggro"})
-BRIDGE_OT_COOLDOWN_SEC = 600.0  # Default 10-min anti-spam cooldown for OT / tank_lost_aggro alerts
-BRIDGE_OT_MIN_GROUP = 3         # Default minimum group size for OT alerts
+BRIDGE_DEATH_COOLDOWN_SEC = 300.0  # Default 5-min anti-spam cooldown for player_death / corpse run
+BRIDGE_OT_COOLDOWN_SEC = 600.0     # Default 10-min anti-spam cooldown for OT / tank_lost_aggro alerts
+BRIDGE_OT_MIN_GROUP = 3            # Default minimum group size for OT alerts
 
 
 def get_default_stream_config() -> dict[str, Any]:
@@ -50,8 +51,9 @@ def get_default_stream_config() -> dict[str, Any]:
         "scout_max_height": 360,
         "proactive_max_width": 0,   # 0 = follow desktop UI / vision_settings.yaml
         "proactive_max_height": 0,  # 0 = follow desktop UI / vision_settings.yaml
-        "wow_ot_cooldown_sec": int(BRIDGE_OT_COOLDOWN_SEC),  # 0 = disable OT alerts; 30-3600 = seconds
-        "wow_ot_min_group": BRIDGE_OT_MIN_GROUP,             # Minimum party/raid size for OT alerts (2-40)
+        "wow_death_cooldown_sec": int(BRIDGE_DEATH_COOLDOWN_SEC),  # 0 = disable death alerts; 30-3600 = seconds
+        "wow_ot_cooldown_sec": int(BRIDGE_OT_COOLDOWN_SEC),        # 0 = disable OT alerts; 30-3600 = seconds
+        "wow_ot_min_group": BRIDGE_OT_MIN_GROUP,                   # Minimum party/raid size for OT alerts (2-40)
         "hires_source": "trigger_frame",  # trigger_frame | fresh_capture
         "wow_only": False,
         "sensitivity": "balanced",
@@ -110,6 +112,7 @@ def sanitize_stream_config(raw: Any) -> dict[str, Any]:
         "scout_max_height": int(round(_num("scout_max_height", base["scout_max_height"], 240, 540))),
         "proactive_max_width": raw_pw,
         "proactive_max_height": raw_ph,
+        "wow_death_cooldown_sec": int(round(_num("wow_death_cooldown_sec", base["wow_death_cooldown_sec"], 0.0, 3600.0))),
         "wow_ot_cooldown_sec": int(round(_num("wow_ot_cooldown_sec", base["wow_ot_cooldown_sec"], 0.0, 3600.0))),
         "wow_ot_min_group": int(round(_num("wow_ot_min_group", base["wow_ot_min_group"], 2.0, 40.0))),
         "hires_source": hires_source,
@@ -360,6 +363,7 @@ class StreamWatcher:
         self._last_scout_at: float = 0.0
         self._last_trigger_at: float = 0.0
         self._last_death_react_at: float = 0.0
+        self._death_episode_active: bool = False
         self._last_ot_react_at: float = 0.0
         self._last_atlas_scan_at: float = 0.0
         self._last_was_non_wow_game: bool = False
@@ -767,26 +771,40 @@ class StreamWatcher:
             roi_diff = compute_roi_max_diff_from_grays(self._prev_roi_grays, curr_roi_grays) if curr_roi_grays else 0.0
 
             # 0.05ms GeminiPetBridge decode & instant event fast-trigger (death/OT/tank-lost-aggro/boss/loot/zone!)
+            death_cooldown_sec = float(cfg.get("wow_death_cooldown_sec", BRIDGE_DEATH_COOLDOWN_SEC))
             ot_cooldown_sec = float(cfg.get("wow_ot_cooldown_sec", BRIDGE_OT_COOLDOWN_SEC))
             ot_min_group = int(cfg.get("wow_ot_min_group", BRIDGE_OT_MIN_GROUP))
             prev_bridge_snapshot = self._prev_wow_bridge
             curr_bridge = decode_wow_bridge(raw_bgr) if wow_version else None
             bridge_fast_evt: tuple[str, str, bool] | None = None
+            curr_is_dead = False
             if curr_bridge:
                 ctx.update_wow_bridge(curr_bridge)
+                curr_is_dead = bool((curr_bridge.get("player") or {}).get("is_dead"))
                 bridge_fast_evt = detect_bridge_fast_trigger(
                     self._prev_wow_bridge,
                     curr_bridge,
                     ot_min_group=ot_min_group,
                 )
                 self._prev_wow_bridge = curr_bridge
+                if not curr_is_dead:
+                    self._death_episode_active = False
             elif window_switched:
                 self._prev_wow_bridge = None
 
+            if bridge_fast_evt is not None and bridge_fast_evt[0] == "player_death":
+                in_same_death_episode = self._death_episode_active
+                in_death_cooldown = (
+                    death_cooldown_sec <= 0
+                    or (self._last_death_react_at > 0 and (now_ts - self._last_death_react_at) < death_cooldown_sec)
+                )
+                self._death_episode_active = True
+                if in_same_death_episode or in_death_cooldown:
+                    bridge_fast_evt = None
+            elif curr_bridge and curr_is_dead:
+                self._death_episode_active = True
+
             bypass_cooldown = bool(bridge_fast_evt and bridge_fast_evt[2])
-            if bypass_cooldown and (time.time() - self._last_death_react_at) < 6.0:
-                bypass_cooldown = False
-                bridge_fast_evt = None
             if bridge_fast_evt is not None and bridge_fast_evt[0] in BRIDGE_OT_EVENTS:
                 if ot_cooldown_sec <= 0:
                     bridge_fast_evt = None
@@ -1232,7 +1250,7 @@ class StreamWatcher:
                     self._scene_fingerprints[active_scene_fp] = now_done + float(scene_policy.fingerprint_ttl_sec)
                 if error_bypass:
                     self._last_error_bypass_at = now_done
-                if bypass_cooldown and not error_bypass:
+                if str(scout_res.get("event_type") or "").strip().lower() == "player_death":
                     self._last_death_react_at = self._last_trigger_at
                 if str(scout_res.get("event_type") or "").strip().lower() in BRIDGE_OT_EVENTS:
                     self._last_ot_react_at = self._last_trigger_at

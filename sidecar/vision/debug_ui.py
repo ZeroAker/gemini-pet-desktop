@@ -207,6 +207,10 @@ DEBUG_HTML = """<!DOCTYPE html>
             <input type="number" id="stRoiDiffInput" min="0.5" max="25" step="0.2" value="2.6" />
           </div>
         </div>
+        <div class="field">
+          <label for="stWowDeathCooldownInput">WoW 死亡／跑屍冷卻（秒，0=關閉）</label>
+          <input type="number" id="stWowDeathCooldownInput" min="0" max="3600" step="30" value="300" />
+        </div>
         <div class="field-row">
           <div class="field">
             <label for="stWowOtCooldownInput">WoW OT 播報冷卻（秒，0=關閉）</label>
@@ -981,6 +985,8 @@ DEBUG_HTML = """<!DOCTYPE html>
           document.getElementById('stMaxStaleInput').value = String(cfg.max_stale_sec ?? 12);
           document.getElementById('stGlobalDiffInput').value = String(cfg.diff_threshold ?? 2.2);
           document.getElementById('stRoiDiffInput').value = String(cfg.roi_diff_threshold ?? 2.6);
+          const deathCdEl = document.getElementById('stWowDeathCooldownInput');
+          if (deathCdEl) deathCdEl.value = String(cfg.wow_death_cooldown_sec ?? 300);
           const otCdEl = document.getElementById('stWowOtCooldownInput');
           if (otCdEl) otCdEl.value = String(cfg.wow_ot_cooldown_sec ?? 600);
           const otGrpEl = document.getElementById('stWowOtMinGroupInput');
@@ -1033,6 +1039,10 @@ DEBUG_HTML = """<!DOCTYPE html>
         max_stale_sec: parseFloat(document.getElementById('stMaxStaleInput').value) || 12.0,
         diff_threshold: parseFloat(document.getElementById('stGlobalDiffInput').value) || 2.2,
         roi_diff_threshold: parseFloat(document.getElementById('stRoiDiffInput').value) || 2.6,
+        wow_death_cooldown_sec: (() => {
+          const v = parseInt(document.getElementById('stWowDeathCooldownInput')?.value, 10);
+          return Number.isFinite(v) ? v : 300;
+        })(),
         wow_ot_cooldown_sec: (() => {
           const v = parseInt(document.getElementById('stWowOtCooldownInput')?.value, 10);
           return Number.isFinite(v) ? v : 600;

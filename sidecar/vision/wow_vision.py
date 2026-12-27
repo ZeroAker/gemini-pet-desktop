@@ -281,15 +281,18 @@ def _should_fuse_visual_scene(summary: str, visual_scene: str) -> bool:
     vs = (visual_scene or "").strip()
     if len(vs) < 8 or _PLAIN_BG_VISUAL_RE.match(vs):
         return False
+    # Keep concise event summaries focused instead of bloating them with duplicated scenery text
+    if len((summary or "").strip()) >= 28:
+        return False
     if vs[:10] in summary:
         return False
     vs_bi = _extract_bigrams(vs)
     if vs_bi:
         sum_bi = _extract_bigrams(summary)
         overlap = len(vs_bi & sum_bi) / len(vs_bi)
-        if overlap >= 0.55:
+        if overlap >= 0.30:
             return False
-    return len(summary) + len(vs) + 1 <= 215
+    return len(summary) + len(vs) + 1 <= 160
 
 
 _DUP_TEAMMATE_RE = re.compile(r"隊友\s*[「『\"']隊友[」』\"']")
@@ -1622,15 +1625,15 @@ def reconcile_wow_output(
             tot_str = f" → 目標:{tot_name}"
         evidence.append(f"目標{label_k}：{te['name']}{hp_str}{tot_str}")
 
-    visual_scene = _sanitize_wow_role_text(str(state.get("visual_scene") or ""), ps.get("name", ""))
-    state["visual_scene"] = visual_scene
-    if visual_scene:
-        evidence.append(f"畫面所見：{visual_scene}")
-
     hl_clean = _sanitize_wow_role_text(state["highlight_event"], ps.get("name", ""))
     state["highlight_event"] = hl_clean
     if hl_clean:
         evidence.append(f"重點：{hl_clean}")
+
+    visual_scene = _sanitize_wow_role_text(str(state.get("visual_scene") or ""), ps.get("name", ""))
+    state["visual_scene"] = visual_scene
+    if visual_scene:
+        evidence.append(f"畫面所見：{visual_scene}")
 
     summary = _sanitize_wow_role_text(state["summary"], ps.get("name", ""))
     if not summary:
