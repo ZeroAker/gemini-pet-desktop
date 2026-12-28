@@ -1551,17 +1551,25 @@ def make_handler(ctx: VisionServiceContext, server_ref: list[ThreadingHTTPServer
                 elif path_only == "/v1/vision/logs/outcome":
                     raw_lat = body.get("latency_ms")
                     lat_val = float(raw_lat) if isinstance(raw_lat, (int, float)) else None
+                    out_log_id = str(body.get("log_id") or "")
+                    out_status = str(body.get("status") or "")
                     updated = ctx.update_log_bubble_outcome(
-                        log_id=str(body.get("log_id") or ""),
+                        log_id=out_log_id,
                         frame_id=str(body.get("frame_id") or ""),
-                        status=str(body.get("status") or ""),
+                        status=out_status,
                         reason=str(body.get("reason") or ""),
                         reply=str(body.get("reply") or ""),
                         model_used=str(body.get("model_used") or ""),
                         latency_ms=lat_val,
                         reaction_id=str(body.get("reaction_id") or ""),
                     )
-                    self._send_json(200, {"ok": True, "updated": updated})
+                    cooldown_adjusted = False
+                    if updated and out_status.strip().lower() == "ai_quiet":
+                        cooldown_adjusted = ctx.stream_watcher.on_bubble_outcome(
+                            log_id=out_log_id,
+                            status=out_status,
+                        )
+                    self._send_json(200, {"ok": True, "updated": updated, "cooldown_adjusted": cooldown_adjusted})
                 elif path_only == "/v1/vision/stream/test-once":
                     force_s2 = bool(body.get("force_stage2", False))
                     res = ctx.stream_watcher.run_single_tick(force_scout=True, force_stage2=force_s2)

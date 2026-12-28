@@ -125,14 +125,14 @@ DEBUG_HTML = """<!DOCTYPE html>
       <button type="button" class="filter-btn active" data-filter="all">全部 <span id="cntAll"></span></button>
       <button type="button" class="filter-btn" data-filter="proactive">💬 PROACTIVE（4K 精讀／主動反應） <span id="cntProactive"></span></button>
       <button type="button" class="filter-btn" data-filter="stream">📡 STREAM（Stage 1 低清快篩） <span id="cntStream"></span></button>
-      <button type="button" class="filter-btn" data-filter="capture">📸 CAPTURE（手動睇畫面） <span id="cntCapture"></span></button>
+      <button type="button" class="filter-btn" data-filter="capture">📸 CAPTURE（手動截圖辨識） <span id="cntCapture"></span></button>
     </div>
     <div class="filter-bar" id="statusFilterBar">
       <span class="meta" style="align-self:center;">狀態（可多選）：</span>
       <button type="button" class="filter-btn active" data-status="all">全部狀態</button>
       <button type="button" class="filter-btn" data-status="react">🟢 REACT <span id="stCnt_react"></span></button>
-      <button type="button" class="filter-btn" data-status="bubble_shown">💬 已彈 BUBBLE <span id="stCnt_bubble_shown"></span></button>
-      <button type="button" class="filter-btn" data-status="bubble_missed">🚫 REACT 未彈 <span id="stCnt_bubble_missed"></span></button>
+      <button type="button" class="filter-btn" data-status="bubble_shown">💬 已顯示 BUBBLE <span id="stCnt_bubble_shown"></span></button>
+      <button type="button" class="filter-btn" data-status="bubble_missed">🚫 REACT 未顯示 <span id="stCnt_bubble_missed"></span></button>
       <button type="button" class="filter-btn" data-status="trigger">⚡ TRIGGER <span id="stCnt_trigger"></span></button>
       <button type="button" class="filter-btn" data-status="pass">⚪ PASS <span id="stCnt_pass"></span></button>
       <button type="button" class="filter-btn" data-status="quiet">🔵 QUIET <span id="stCnt_quiet"></span></button>
@@ -141,7 +141,7 @@ DEBUG_HTML = """<!DOCTYPE html>
       <button type="button" class="filter-btn" data-status="blocked">🛡️ BLOCKED <span id="stCnt_blocked"></span></button>
     </div>
     <div class="preview-box" id="previewBox"><img id="previewImg" alt="Latest RAM frame" /></div>
-    <div class="list" id="logList"><div class="empty">尚無觀察紀錄，等桌寵主動掃描一次或點擊「測試睇畫面」就會出現。</div></div>
+    <div class="list" id="logList"><div class="empty">尚無觀察紀錄，待桌寵主動掃描一次或點擊「測試辨識畫面」後顯示。</div></div>
   </div>
 
   <!-- TAB 1.5: STREAM WATCHER & LIVE STREAM COMPANION -->
@@ -159,7 +159,7 @@ DEBUG_HTML = """<!DOCTYPE html>
           </select>
         </div>
         <div class="field">
-          <label for="stProactiveResSel">主動陪伴分析解像度（清晰度 vs 速度）</label>
+          <label for="stProactiveResSel">主動陪伴分析解析度（清晰度 vs 速度）</label>
           <select id="stProactiveResSel">
             <option value="0x0">🔄 跟隨桌寵設定 / vision_settings.yaml（預設）</option>
             <option value="960x540">540p（960×540 · 最快／省 GPU，適合遊戲）</option>
@@ -207,9 +207,15 @@ DEBUG_HTML = """<!DOCTYPE html>
             <input type="number" id="stRoiDiffInput" min="0.5" max="25" step="0.2" value="2.6" />
           </div>
         </div>
-        <div class="field">
-          <label for="stWowDeathCooldownInput">WoW 死亡／跑屍冷卻（秒，0=關閉）</label>
-          <input type="number" id="stWowDeathCooldownInput" min="0" max="3600" step="30" value="300" />
+        <div class="field-row">
+          <div class="field">
+            <label for="stAiQuietCooldownInput">AI 靜音短冷卻（秒，0=無冷卻）</label>
+            <input type="number" id="stAiQuietCooldownInput" min="0" max="600" step="10" value="60" />
+          </div>
+          <div class="field">
+            <label for="stWowDeathCooldownInput">WoW 死亡／跑屍冷卻（秒，0=關閉）</label>
+            <input type="number" id="stWowDeathCooldownInput" min="0" max="3600" step="30" value="300" />
+          </div>
         </div>
         <div class="field-row">
           <div class="field">
@@ -228,7 +234,7 @@ DEBUG_HTML = """<!DOCTYPE html>
             <option value="fresh_capture">📸 觸發後即時重新擷取最新畫面</option>
           </select>
         </div>
-        <div class="field"><label><input type="checkbox" id="stWowOnlyChk" /> 只喺魔獸世界前景時執行監測 (WoW Only)</label></div>
+        <div class="field"><label><input type="checkbox" id="stWowOnlyChk" /> 僅於魔獸世界前景時執行監測 (WoW Only)</label></div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
           <button class="primary" id="saveStreamCfgBtn" type="button">💾 儲存監測設定</button>
           <button id="toggleStreamRunBtn" type="button">▶️ 啟動／暫停背景監測</button>
@@ -247,7 +253,7 @@ DEBUG_HTML = """<!DOCTYPE html>
         <div class="wow-chips" id="streamMetricChips" style="margin-bottom:10px;"></div>
         <div class="ev" id="streamLastScoutBox">尚未執行分析。</div>
         <div style="margin-top:10px;">
-          <div class="meta" style="margin-bottom:6px;">🎞️ 最新一次送入 VLM 嘅畫面：</div>
+          <div class="meta" style="margin-bottom:6px;">🎞️ 最新一次送入 VLM 的畫面：</div>
           <img id="streamScoutPreviewImg" alt="Last Stage-1 scout preview" style="width:100%;max-width:760px;border-radius:10px;border:1px solid rgba(255,255,255,0.14);background:#070910;min-height:120px;object-fit:contain;" />
         </div>
       </div>
@@ -263,7 +269,7 @@ DEBUG_HTML = """<!DOCTYPE html>
           <span class="badge b-skipped_static" id="bridgeLiveBadge">尚未檢測</span>
         </div>
         <div class="row" style="margin:0;">
-          <button class="primary" id="bridgeDelayTestBtn" type="button" title="按完後 3 秒內 Alt+Tab 切去 WoW 畫面即可即時解碼">⏱️ 3 秒後即時檢測 Bridge</button>
+          <button class="primary" id="bridgeDelayTestBtn" type="button" title="點擊後 3 秒內 Alt+Tab 切換至 WoW 畫面即可即時解碼">⏱️ 3 秒後即時檢測 Bridge</button>
           <button id="bridgePollNowBtn" type="button">🔄 讀取即時／快取遙測</button>
           <label class="meta" style="display:flex;align-items:center;gap:4px;"><input type="checkbox" id="bridgeAutoChk" /> 每 2 秒自動刷新</label>
         </div>
@@ -278,7 +284,7 @@ DEBUG_HTML = """<!DOCTYPE html>
         <div class="meta" id="wowProfilePath" style="margin-bottom:10px;word-break:break-all;"></div>
         <div class="field"><label><input type="checkbox" id="wowEnabledChk" checked /> 啟用魔獸世界專屬 Schema + 防混淆規則</label></div>
         <div class="field"><label><input type="checkbox" id="wowHudStripChk" checked /> 合成 4K 原清 HUD 放大條（細字清晰 3–4 倍）</label></div>
-        <div class="field"><label><input type="checkbox" id="wowFewShotChk" checked /> 自動注入已修正嘅 Few-Shot 標準範例</label></div>
+        <div class="field"><label><input type="checkbox" id="wowFewShotChk" checked /> 自動注入已修正的 Few-Shot 標準範例</label></div>
         <div class="field">
           <label for="wowMaxFewShot">每次推論最多注入範例數（0–3）</label>
           <input type="number" id="wowMaxFewShot" min="0" max="3" value="2" />
@@ -286,7 +292,7 @@ DEBUG_HTML = """<!DOCTYPE html>
 
         <hr style="border:none;border-top:1px solid rgba(255,255,255,0.09);margin:12px 0;" />
         <h3>🧙‍♂️ 主人角色名單（Roster）</h3>
-        <div class="meta" style="margin-bottom:8px;">填寫你嘅大號／分身名，系統就會 100% 分得清「你 vs Boss／隊友」。</div>
+        <div class="meta" style="margin-bottom:8px;">填寫您的主要／分身角色名稱，系統即可精準區分「玩家 vs Boss／隊友」。</div>
         <div id="charList"></div>
         <div class="form-inline">
           <input type="text" id="newCharName" placeholder="角色名（如 ZeroMage）" />
@@ -315,27 +321,27 @@ DEBUG_HTML = """<!DOCTYPE html>
       <div class="panel">
         <div class="row" style="justify-content:space-between;margin-bottom:10px;">
           <div class="row" style="margin:0;">
-            <strong style="font-size:14px;">🎯 ROI 拖拉畫框工具</strong>
+            <strong style="font-size:14px;">🎯 ROI 拖曳框選工具</strong>
             <select id="calVersionSelect">
               <option value="forever">WoW Forever（永恆版）</option>
               <option value="retail">WoW Retail（正式服）</option>
             </select>
           </div>
           <div class="row" style="margin:0;">
-            <button id="calDelayCapBtn" type="button" title="按完後 3 秒內 Alt+Tab 切去 WoW 畫面即可自動截取">⏱️ 3 秒後擷取 WoW 畫面</button>
+            <button id="calDelayCapBtn" type="button" title="點擊後 3 秒內 Alt+Tab 切換至 WoW 畫面即可自動擷取">⏱️ 3 秒後擷取 WoW 畫面</button>
             <button id="calNowCapBtn" type="button">📸 立即擷取</button>
             <button id="calLoadLatestBtn" type="button">🖼️ 載入最新 WoW 幀</button>
             <button id="calPreviewCompositeBtn" type="button">🧪 預覽 4K 合成效果</button>
           </div>
         </div>
-        <div class="meta" style="margin-bottom:8px;">步驟：1) 擷取或載入 WoW 截圖 → 2) 點擊下方想畫嘅標籤按鈕 → 3) 喺圖上拖拉畫出對應框 → 4) 撳左邊「💾 儲存 WoW 設定」。</div>
+        <div class="meta" style="margin-bottom:8px;">步驟：1) 擷取或載入 WoW 截圖 → 2) 點擊下方標籤按鈕 → 3) 於圖片上拖曳框選對應區域 → 4) 點擊左側「💾 儲存 WoW 設定」。</div>
         <div class="slot-bar" id="slotBtnBar"></div>
         <div class="canvas-wrap">
           <canvas id="roiCanvas" width="960" height="540"></canvas>
         </div>
         <div id="compositePreviewWrap" style="display:none;margin-top:12px;">
           <div class="row" style="justify-content:space-between;">
-            <span class="meta">🧪 合成效果預覽（實際送俾 qwen3.5:9b 嘅圖片：頂部 4K 放大 HUD 條 + 底部標框全景）</span>
+            <span class="meta">🧪 合成效果預覽（實際送交 VLM 的圖片：頂部 4K 放大 HUD 條 + 底部標框全景）</span>
             <button type="button" onclick="document.getElementById('compositePreviewWrap').style.display='none'">收起預覽</button>
           </div>
           <img id="compositePreviewImg" style="width:100%;border-radius:10px;border:1px solid rgba(255,255,255,0.16);" />
@@ -355,7 +361,7 @@ DEBUG_HTML = """<!DOCTYPE html>
       <div class="row" style="justify-content:space-between;align-items:center;">
         <div>
           <strong style="font-size:15px;">🎮 通用遊戲視覺圖鑑 & 物件認知（Visual Atlas + 知識卡）</strong>
-          <div class="meta">以純本機 OpenCV 視覺特徵比對（&lt;5ms、免重訓模型）精準認出《異環》等遊戲嘅操作角色／隊伍／Boss／物件，並自動將準確名稱與角色設定注入 VLM 同廣東話反應！</div>
+          <div class="meta">以純本機 OpenCV 視覺特徵比對（&lt;5ms、免重訓模型）精準辨識《異環》等遊戲的操作角色／隊伍／Boss／物件，並自動將準確名稱與角色設定注入 VLM 與廣東話反應。</div>
         </div>
         <div class="row">
           <select id="atlasGameSelect" style="min-width:220px;background:#0b0e19;color:#eef2ff;border:1px solid #2b3452;border-radius:8px;padding:6px 10px;font-size:13px;"></select>
@@ -393,11 +399,11 @@ DEBUG_HTML = """<!DOCTYPE html>
             <button type="button" id="atlasTestMatchBtn">🧪 即時測試辨識</button>
           </div>
         </div>
-        <div class="meta" id="atlasCaptureInfo" style="margin-bottom:8px;">提示：點「⏱️ 3 秒後擷取」後立即 Alt+Tab 切入《異環》遊戲畫面，返嚟即可直接喺截圖上拖曳框選角色頭像與 HUD 區域。</div>
+        <div class="meta" id="atlasCaptureInfo" style="margin-bottom:8px;">提示：點擊「⏱️ 3 秒後擷取」後立即 Alt+Tab 切換至《異環》遊戲畫面，返回後即可直接於截圖上拖曳框選角色頭像與 HUD 區域。</div>
 
         <div class="slot-btns" id="atlasSlotBtns" style="margin-bottom:8px;"></div>
         <div class="row" style="margin-bottom:8px;justify-content:space-between;">
-          <span class="meta" id="atlasActiveSlotHint">選擇一個槽位並喺下方截圖拖曳框選</span>
+          <span class="meta" id="atlasActiveSlotHint">選擇一個槽位並於下方截圖拖曳框選</span>
           <button type="button" id="atlasClearSlotBtn" style="font-size:11px;padding:4px 8px;">🧹 清除此 ROI</button>
         </div>
 
@@ -407,7 +413,7 @@ DEBUG_HTML = """<!DOCTYPE html>
 
         <div class="panel" style="margin-top:12px;background:#0e1220;border-color:#2c3658;">
           <strong style="font-size:13px;">➕ 步驟 2：從目前截圖裁切並註冊角色／物件到圖鑑</strong>
-          <div class="meta" id="atlasCropBoxInfo" style="margin:4px 0 8px;">尚未選取裁切框（請先擷取畫面，點選已標定嘅 ROI 槽位或直接拖曳框選頭像）。</div>
+          <div class="meta" id="atlasCropBoxInfo" style="margin:4px 0 8px;">尚未選取裁切框（請先擷取畫面，點選已標定的 ROI 槽位或直接拖曳框選頭像）。</div>
           <div class="field-row">
             <div class="field"><label>角色／物件名稱（必填，同名會自動加多一張角度圖）</label><input type="text" id="atlasEntName" placeholder="例如：娜娜莉 / 薄荷 / 早霧" /></div>
             <div class="field">
@@ -429,8 +435,8 @@ DEBUG_HTML = """<!DOCTYPE html>
             <div class="field"><label>關鍵字標籤（選填，逗號分隔）</label><input type="text" id="atlasEntTags" placeholder="例如：異環, 貓耳, 近戰" /></div>
           </div>
           <div class="field">
-            <label>角色／物件知識卡（Lore — 桌寵認到佢時會參考呢句講嘢）</label>
-            <textarea id="atlasEntLore" rows="2" placeholder="例如：紅髮貓耳少女，個性率直帶點傲嬌，擅長高速近戰輸出，係主人常用主力。"></textarea>
+            <label>角色／物件知識卡（Lore — 桌寵辨識到目標時會參考此描述回應）</label>
+            <textarea id="atlasEntLore" rows="2" placeholder="例如：紅髮貓耳少女，個性率直帶點傲嬌，擅長高速近戰輸出，為玩家常用主力。"></textarea>
           </div>
           <div class="row" style="justify-content:space-between;margin-top:6px;">
             <span class="meta" id="atlasSaveEntMsg" style="color:#7ef5b5;"></span>
@@ -457,7 +463,7 @@ DEBUG_HTML = """<!DOCTYPE html>
             <strong style="font-size:14px;">🧪 即時辨識測試結果 (&lt;5ms)</strong>
             <span class="meta" id="atlasTestTiming">-</span>
           </div>
-          <div id="atlasTestResult" class="meta">擷取遊戲畫面並完成 ROI 標定後，點「🧪 即時測試辨識」即可睇到每個槽位嘅命中角色、相似度分數同注入 VLM 嘅 Ground Truth！</div>
+          <div id="atlasTestResult" class="meta">擷取遊戲畫面並完成 ROI 標定後，點擊「🧪 即時測試辨識」即可檢視每個槽位的命中角色、相似度分數與注入 VLM 的 Ground Truth。</div>
         </div>
 
         <div class="panel" style="flex:1;">
@@ -519,7 +525,7 @@ DEBUG_HTML = """<!DOCTYPE html>
         <div class="field">
           <label>Teacher 思考深度</label>
           <select id="fwThinkingLevel">
-            <option value="LOW">LOW（最快／慳 token）</option>
+            <option value="LOW">LOW（最快／節省 token）</option>
             <option value="MEDIUM" selected>MEDIUM（預設平衡）</option>
             <option value="HIGH">HIGH（最深／精細）</option>
           </select>
@@ -544,16 +550,16 @@ DEBUG_HTML = """<!DOCTYPE html>
     <div class="panel" style="margin-bottom:14px;border-color:rgba(245,196,81,0.35);">
       <div class="row" style="justify-content:space-between;margin-bottom:8px;">
         <strong style="font-size:14px;">🟡 待審核 Teacher 草稿 <span class="meta" id="draftsCountBadge">(0)</span></strong>
-        <span class="meta">信心 ≥ 90% 已自動入庫；50%–89% 會先放喺呢度等你掃一眼按確認</span>
+        <span class="meta">信心 ≥ 90% 已自動入庫；50%–89% 會暫存於此處等待人工確認</span>
       </div>
-      <div class="sample-grid" id="draftsGrid"><div class="empty">暫無待審核草稿。照常打《異環》或 WoW 就會自動採樣並送交雲端 Teacher 標註！</div></div>
+      <div class="sample-grid" id="draftsGrid"><div class="empty">暫無待審核草稿。正常遊玩《異環》或 WoW 即可自動採樣並送交雲端 Teacher 標註。</div></div>
     </div>
 
     <div class="panel">
       <div class="row" style="justify-content:space-between;margin-bottom:8px;">
         <strong style="font-size:14px;">✅ 已驗證標準範例（自動驅動 Few-Shot ＆ 同步寫入 LoRA JSONL）</strong>
       </div>
-      <div class="sample-grid" id="sampleGrid"><div class="empty">暫無標準範例。打開自動飛輪照常打機，或喺「即時觀察日誌」撳「🤖 送交 Teacher 標註」即可累積！</div></div>
+      <div class="sample-grid" id="sampleGrid"><div class="empty">暫無標準範例。開啟自動飛輪正常遊玩，或於「即時觀察日誌」點擊「🤖 Teacher 標註」即可累積。</div></div>
     </div>
   </div>
 
@@ -597,7 +603,7 @@ DEBUG_HTML = """<!DOCTYPE html>
           <div class="field-row">
             <div class="field">
               <label>區域名稱 (zone_name)</label>
-              <input type="text" id="mZoneName" placeholder="如 奧格瑪 / 黑翼之巢（睇唔清留空）" />
+              <input type="text" id="mZoneName" placeholder="如 奧格瑪 / 黑翼之巢（無法辨識請留空）" />
             </div>
             <div class="field">
               <label>隊伍模式 (group_mode)</label>
@@ -612,7 +618,7 @@ DEBUG_HTML = """<!DOCTYPE html>
           <div class="field-row">
             <div class="field">
               <label>操作角色名 (player_self.name)</label>
-              <input type="text" id="mPlayerName" placeholder="只填主人角色名，睇唔清留空" />
+              <input type="text" id="mPlayerName" placeholder="僅填寫玩家角色名稱（無法辨識請留空）" />
             </div>
             <div class="field">
               <label>角色狀態 (player_self.status)</label>
@@ -680,10 +686,10 @@ DEBUG_HTML = """<!DOCTYPE html>
           </div>
           <div class="field">
             <label>標準繁中摘要 (summary)</label>
-            <textarea id="mSummary" rows="3" placeholder="準確簡潔嘅繁中摘要（只寫畫面睇到嘅事實）"></textarea>
+            <textarea id="mSummary" rows="3" placeholder="準確簡潔的繁體中文摘要（僅記錄畫面可見事實）"></textarea>
           </div>
           <div class="field">
-            <label><input type="checkbox" id="mPinned" checked /> 📌 釘選為優先 Few-Shot 範例（推論時自動注入教模型）</label>
+            <label><input type="checkbox" id="mPinned" checked /> 📌 釘選為優先 Few-Shot 範例（推論時自動注入供模型參考）</label>
           </div>
           <div class="row" style="justify-content:flex-end;margin-top:8px;">
             <span class="meta" id="modalSaveMsg" style="margin-right:auto;color:#7ef5b5;"></span>
@@ -888,18 +894,18 @@ DEBUG_HTML = """<!DOCTYPE html>
         const bMeta = [it.bubble_model, it.bubble_latency_ms ? `${it.bubble_latency_ms}ms` : ''].filter(Boolean).join(' · ');
         let bubbleBadge = '';
         if (bStatus === 'shown') {
-          bubbleBadge = `<span class="badge b-bubble-shown" title="${esc(bMeta)}">💬 BUBBLE 已彈出${bMeta ? ' (' + esc(bMeta) + ')' : ''}</span>`;
+          bubbleBadge = `<span class="badge b-bubble-shown" title="${esc(bMeta)}">💬 已顯示 BUBBLE${bMeta ? ' (' + esc(bMeta) + ')' : ''}</span>`;
         } else if (bStatus === 'ai_quiet') {
-          bubbleBadge = `<span class="badge b-bubble-quiet" title="雲端/本地反應模型決定唔搭嗲${bReason}">🤫 未彈 BUBBLE (AI 靜音${bReason})</span>`;
+          bubbleBadge = `<span class="badge b-bubble-quiet" title="雲端/本機反應模型決定保持靜默${bReason}">🤫 未顯示 BUBBLE (AI 靜音${bReason})</span>`;
         } else if (bStatus === 'skipped') {
-          bubbleBadge = `<span class="badge b-bubble-skipped" title="桌面端略過彈出${bReason}">⏭️ 未彈 BUBBLE${bReason}</span>`;
+          bubbleBadge = `<span class="badge b-bubble-skipped" title="桌面端略過顯示${bReason}">⏭️ 未顯示 BUBBLE${bReason}</span>`;
         } else if (bStatus === 'error') {
-          bubbleBadge = `<span class="badge b-bubble-error" title="彈出失敗${bReason}">⚠️ BUBBLE 失敗${bReason}</span>`;
+          bubbleBadge = `<span class="badge b-bubble-error" title="顯示失敗${bReason}">⚠️ BUBBLE 失敗${bReason}</span>`;
         } else if (bStatus === 'pending') {
-          bubbleBadge = `<span class="badge b-bubble-pending" title="已交畀桌面端等候 BFF 回覆（舊版未回報亦會停留在此）">⏳ BUBBLE 待回報</span>`;
+          bubbleBadge = `<span class="badge b-bubble-pending" title="已送交桌面端等待 BFF 回覆（舊版本未回報時亦會停留於此）">⏳ BUBBLE 待回報</span>`;
         }
         const bubbleReplyBox = (bStatus === 'shown' && it.bubble_reply)
-          ? `<div class="bubble-reply-box">💬 實際彈出：${esc(it.bubble_reply)}</div>`
+          ? `<div class="bubble-reply-box">💬 實際顯示：${esc(it.bubble_reply)}</div>`
           : '';
         return `<div class="card">
           <div class="row">
@@ -985,6 +991,8 @@ DEBUG_HTML = """<!DOCTYPE html>
           document.getElementById('stMaxStaleInput').value = String(cfg.max_stale_sec ?? 12);
           document.getElementById('stGlobalDiffInput').value = String(cfg.diff_threshold ?? 2.2);
           document.getElementById('stRoiDiffInput').value = String(cfg.roi_diff_threshold ?? 2.6);
+          const aiQuietCdEl = document.getElementById('stAiQuietCooldownInput');
+          if (aiQuietCdEl) aiQuietCdEl.value = String(cfg.ai_quiet_cooldown_sec ?? 60);
           const deathCdEl = document.getElementById('stWowDeathCooldownInput');
           if (deathCdEl) deathCdEl.value = String(cfg.wow_death_cooldown_sec ?? 300);
           const otCdEl = document.getElementById('stWowOtCooldownInput');
@@ -1003,7 +1011,7 @@ DEBUG_HTML = """<!DOCTYPE html>
         document.getElementById('streamMetricChips').innerHTML = `
           <span class="wchip ${st.active ? 'player' : ''}">狀態: ${st.active ? (st.paused ? '⏸️ 暫停' : '🟢 運行中') : '⚪ 待命'}</span>
           <span class="wchip zone">模式: ${esc(cfg.pipeline_mode || 'single_pass')}</span>
-          <span class="wchip">解像度: ${esc(resText)}</span>
+          <span class="wchip">解析度: ${esc(resText)}</span>
           <span class="wchip">掃描: ${stats.ticks || 0} (靜止 ${stats.skipped_static || 0} / 雜訊 ${stats.skipped_noise || 0} / 穩窗 ${stats.skipped_settling || 0} / 過期 ${stats.skipped_stale || 0})</span>
           <span class="wchip target">觸發: ${stats.triggers || 0} 次 (${stats.last_hires_ms || 0} ms)</span>
           <span class="wchip">Diff: 全 ${stats.last_global_diff || 0} / ROI ${stats.last_roi_diff || 0}</span>
@@ -1035,6 +1043,10 @@ DEBUG_HTML = """<!DOCTYPE html>
         stage1_mode: selectedStage1Mode,
         interval_sec: parseFloat(document.getElementById('stIntervalInput').value) || 4.0,
         react_cooldown_sec: parseInt(document.getElementById('stCooldownInput').value, 10) || 120,
+        ai_quiet_cooldown_sec: (() => {
+          const v = parseInt(document.getElementById('stAiQuietCooldownInput')?.value, 10);
+          return Number.isFinite(v) ? v : 60;
+        })(),
         settle_sec: parseFloat(document.getElementById('stSettleInput').value) || 1.8,
         max_stale_sec: parseFloat(document.getElementById('stMaxStaleInput').value) || 12.0,
         diff_threshold: parseFloat(document.getElementById('stGlobalDiffInput').value) || 2.2,
@@ -1165,7 +1177,7 @@ DEBUG_HTML = """<!DOCTYPE html>
       } else {
         ctx2d.fillStyle = '#7f8eb3';
         ctx2d.font = '15px sans-serif';
-        ctx2d.fillText('請按右上「⏱️ 3 秒後擷取 WoW 畫面」或「🖼️ 載入最新 WoW 幀」以開始畫框', 28, h / 2);
+        ctx2d.fillText('請點擊右上角「⏱️ 3 秒後擷取 WoW 畫面」或「🖼️ 載入最新 WoW 幀」以開始框選', 28, h / 2);
       }
       const rois = getCurrentRois();
       Object.entries(rois).forEach(([slot, box]) => {
@@ -1316,7 +1328,7 @@ DEBUG_HTML = """<!DOCTYPE html>
       const msg = document.getElementById('calStatusMsg');
       if (delaySec > 0) {
         for (let i = delaySec; i > 0; i--) {
-          msg.textContent = `⏱️ ${i} 秒後擷取畫面，請即刻切換到 WoW 視窗...`;
+          msg.textContent = `⏱️ ${i} 秒後擷取畫面，請立即切換至 WoW 視窗...`;
           await new Promise(r => setTimeout(r, 1000));
         }
       }
@@ -1406,7 +1418,7 @@ DEBUG_HTML = """<!DOCTYPE html>
         }
       }
       if (!data.bridge_info && data.resource_info && data.resource_info.pct != null && data.resource_info.pct >= 0) {
-        parts.push(`💧 [RESOURCE] 純本地 CV+OCR（唔佔拼圖）：${data.resource_info.display}`);
+        parts.push(`💧 [RESOURCE] 純本機 CV+OCR（不佔拼圖）：${data.resource_info.display}`);
       }
       const partyWrap = document.getElementById('partyDebugWrap');
       if (data.party_debug_base64) {
@@ -1509,7 +1521,7 @@ DEBUG_HTML = """<!DOCTYPE html>
       const it = latestLogs[idx];
       if (!it || !it.frame_id) return;
       const manualHint = window.prompt(
-        '可選填「人工補充提示」俾 Teacher（例如：目前操作角色係殘虹，正用幻境打斑蝶；留空可直接送出）：',
+        '可選填「人工補充提示」提供予 Teacher（例如：目前操作角色為殘虹，正於幻境戰鬥中；留空可直接送出）：',
         ''
       );
       if (manualHint === null) return;
@@ -1533,7 +1545,7 @@ DEBUG_HTML = """<!DOCTYPE html>
       });
       const data = await res.json();
       if (data.ok) {
-        alert('✅ 已排入雲端 Gemini 4 Teacher 標註！完成後會自動入庫或顯示喺「📚 多遊戲範例庫」分頁。');
+        alert('✅ 已排入雲端 Gemini 4 Teacher 標註！完成後將自動入庫或顯示於「📚 多遊戲範例庫」分頁。');
       } else {
         alert('⚠️ 排入失敗：' + (data.error || 'unknown'));
       }
@@ -1541,7 +1553,7 @@ DEBUG_HTML = """<!DOCTYPE html>
 
     window.relabelWithTeacher = async (targetId, isDraft) => {
       const manualHint = window.prompt(
-        '輸入「人工補充提示」再交俾 Teacher 重新標註（例如：目前操作角色係殘虹，係戰鬥中唔係發呆）：',
+        '請輸入「人工補充提示」後交由 Teacher 重新標註（例如：目前操作角色為殘虹，處於戰鬥中而非待機）：',
         ''
       );
       if (manualHint === null) return;
@@ -1658,7 +1670,7 @@ DEBUG_HTML = """<!DOCTYPE html>
       }
       lastSamplesRenderSig = samplesSig;
       if (!list.length) {
-        grid.innerHTML = '<div class="empty">此篩選下暫無標準範例。照常打《異環》或 WoW 就會自動採樣並標註入庫！</div>';
+        grid.innerHTML = '<div class="empty">此篩選條件下暫無標準範例。正常遊玩《異環》或 WoW 即可自動採樣並標註入庫。</div>';
         return;
       }
       grid.innerHTML = list.map(s => `<div class="sample-card">
@@ -1672,7 +1684,7 @@ DEBUG_HTML = """<!DOCTYPE html>
           </div>
           <div class="row" style="margin:0;">
             <button type="button" onclick="relabelWithTeacher('${esc(s.id)}', false)" title="輸入人工補充提示，交由 Teacher 重新標註並覆寫此範例">🤖 補充重標</button>
-            <button type="button" onclick="compareThinkingSample('${esc(s.id)}')" title="用同一張圖對比 LOW / MEDIUM / HIGH 思考深度嘅標註質素同速度">🔬 對比思考</button>
+            <button type="button" onclick="compareThinkingSample('${esc(s.id)}')" title="以同一張圖片比較 LOW / MEDIUM / HIGH 思考深度的標註品質與速度">🔬 對比思考</button>
             <button type="button" onclick="togglePinSample('${esc(s.id)}', ${s.pinned ? 'false' : 'true'})">${s.pinned ? '取消釘選' : '📌 釘選'}</button>
             <button type="button" class="danger" onclick="deleteSample('${esc(s.id)}')">🗑️</button>
           </div>
@@ -1893,7 +1905,7 @@ DEBUG_HTML = """<!DOCTYPE html>
     document.getElementById('bridgeDelayTestBtn').onclick = async () => {
       const msg = document.getElementById('bridgeTestStatusMsg');
       for (let i = 3; i > 0; i--) {
-        msg.textContent = `⏱️ ${i} 秒後即時讀取左上角像素橋接，請即刻 Alt+Tab 切入 WoW...`;
+        msg.textContent = `⏱️ ${i} 秒後即時讀取左上角像素橋接，請立即 Alt+Tab 切換至 WoW...`;
         await new Promise(r => setTimeout(r, 1000));
       }
       msg.textContent = '🔌 正在解碼 WoW 畫面...';
@@ -1957,7 +1969,7 @@ DEBUG_HTML = """<!DOCTYPE html>
       if (!atlasFrameId) {
         el.textContent = '尚未擷取遊戲畫面（請先點上方「⏱️ 3 秒後擷取」或「📸 立即擷取」）。';
       } else if (!box) {
-        el.textContent = `已擷取畫面，請喺截圖上拖曳框選「${(ATLAS_SLOT_META[atlasActiveSlot] || {}).zh || atlasActiveSlot}」。`;
+        el.textContent = `已擷取畫面，請於截圖上拖曳框選「${(ATLAS_SLOT_META[atlasActiveSlot] || {}).zh || atlasActiveSlot}」。`;
       } else {
         const srcName = atlasActiveSlot === 'CROP_ONLY' ? '自由框選' : `ROI [${atlasActiveSlot}]`;
         el.textContent = `✅ 準備裁切來源：${srcName} · 座標 [${box.join(', ')}]（填好名稱按「📥 裁切並存入圖鑑」）`;
@@ -1985,7 +1997,7 @@ DEBUG_HTML = """<!DOCTYPE html>
       if (hint) {
         const m = ATLAS_SLOT_META[atlasActiveSlot] || { zh: atlasActiveSlot, mode: 'atlas' };
         hint.textContent = atlasActiveSlot === 'CROP_ONLY'
-          ? '自由框選模式：喺截圖上拉出任何角色／怪物／物件框，即可直接存入圖鑑（唔會改動現有 ROI）。'
+          ? '自由框選模式：於截圖上拖曳框選任何角色／怪物／物件區域，即可直接存入圖鑑（不會改動現有 ROI）。'
           : `目前校準槽位：[${atlasActiveSlot}] ${m.zh}（模式：${m.mode}）— 拖曳截圖即可框選。`;
       }
     }
@@ -2155,7 +2167,7 @@ DEBUG_HTML = """<!DOCTYPE html>
         if (candsSig !== lastAtlasCandsRenderSig && !isUserInteractingInside(pList)) {
           lastAtlasCandsRenderSig = candsSig;
           if (!cands.length) {
-            pList.innerHTML = '<div class="meta">暫無低信心待確認項目（≥85% 信心度會自動直接入庫；打機遇到新角色會於背景自動學習）。</div>';
+            pList.innerHTML = '<div class="meta">暫無低信心待確認項目（≥85% 信心度將自動入庫；遊玩時遇到新角色會於背景自動學習）。</div>';
           } else {
             pList.innerHTML = cands.map(c => {
               const pct = Math.round((c.confidence || 0) * 100);
@@ -2312,7 +2324,7 @@ DEBUG_HTML = """<!DOCTYPE html>
       const info = document.getElementById('atlasCaptureInfo');
       if (delaySec > 0) {
         for (let i = delaySec; i > 0; i--) {
-          info.textContent = `⏱️ ${i} 秒後擷取遊戲畫面，請即刻 Alt+Tab 切入遊戲...`;
+          info.textContent = `⏱️ ${i} 秒後擷取遊戲畫面，請立即 Alt+Tab 切換至遊戲...`;
           await new Promise(r => setTimeout(r, 1000));
         }
       }
@@ -2361,7 +2373,7 @@ DEBUG_HTML = """<!DOCTYPE html>
       if (!rawName || !rawName.trim()) return;
       const rawId = prompt('請輸入簡短英文代碼（例如：wuwa / zzz / genshin）：', 'game_' + Date.now().toString().slice(-4));
       if (!rawId || !rawId.trim()) return;
-      const rawProc = prompt('請輸入遊戲執行檔名稱（例如：Client-Win64-Shipping.exe，可之後再改）：', '');
+      const rawProc = prompt('請輸入遊戲執行檔名稱（例如：Client-Win64-Shipping.exe，可稍後修改）：', '');
       const res = await fetch('/v1/vision/atlas/profile', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

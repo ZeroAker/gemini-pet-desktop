@@ -34,6 +34,7 @@ BRIDGE_OT_EVENTS = frozenset({"ot_aggro", "tank_lost_aggro"})
 BRIDGE_DEATH_COOLDOWN_SEC = 300.0  # Default 5-min anti-spam cooldown for player_death / corpse run
 BRIDGE_OT_COOLDOWN_SEC = 600.0     # Default 10-min anti-spam cooldown for OT / tank_lost_aggro alerts
 BRIDGE_OT_MIN_GROUP = 3            # Default minimum group size for OT alerts
+AI_QUIET_COOLDOWN_SEC = 60.0       # Short cooldown when Gemini/local model stays quiet (no bubble shown)
 
 
 def get_default_stream_config() -> dict[str, Any]:
@@ -45,6 +46,7 @@ def get_default_stream_config() -> dict[str, Any]:
         "max_stale_sec": 12.0,           # Drop events older than this before sending to Gemini
         "stage1_mode": "single_lowres",  # single_lowres | strip_3frame
         "react_cooldown_sec": 120,
+        "ai_quiet_cooldown_sec": int(AI_QUIET_COOLDOWN_SEC),  # 0 = immediate retry; 1-600 = seconds after ai_quiet
         "diff_threshold": 2.2,
         "roi_diff_threshold": 2.6,
         "scout_max_width": 640,
@@ -106,6 +108,7 @@ def sanitize_stream_config(raw: Any) -> dict[str, Any]:
         "max_stale_sec": round(_num("max_stale_sec", base["max_stale_sec"], 4.0, 30.0), 1),
         "stage1_mode": stage1_mode,
         "react_cooldown_sec": int(round(_num("react_cooldown_sec", base["react_cooldown_sec"], 15.0, 600.0))),
+        "ai_quiet_cooldown_sec": int(round(_num("ai_quiet_cooldown_sec", base["ai_quiet_cooldown_sec"], 0.0, 600.0))),
         "diff_threshold": round(_num("diff_threshold", base["diff_threshold"], 0.3, 20.0), 2),
         "roi_diff_threshold": round(_num("roi_diff_threshold", base["roi_diff_threshold"], 0.5, 25.0), 2),
         "scout_max_width": int(round(_num("scout_max_width", base["scout_max_width"], 426, 960))),
@@ -362,6 +365,7 @@ class StreamWatcher:
         self._last_evaluated_win_key: str = ""
         self._last_scout_at: float = 0.0
         self._last_trigger_at: float = 0.0
+        self._last_trigger_log_id: str = ""
         self._last_death_react_at: float = 0.0
         self._death_episode_active: bool = False
         self._last_ot_react_at: float = 0.0
@@ -502,6 +506,34 @@ class StreamWatcher:
                 if rem <= 0:
                     return active, None
                 self._event_cond.wait(timeout=rem)
+
+    def on_bubble_outcome(self, *, log_id: str = "", status: str = "") -> bool:
+        """Shorten game cooldown when cloud/local reaction stayed quiet so no-bubble guesses do not block for 10 min."""
+        clean_id = str(log_id or "").strip()
+        norm_status = str(status or "").strip().lower()
+        if not clean_id or norm_status != "ai_quiet":
+            return False
+        cfg = self.config_store.load()
+        with self._lock:
+            if not self._last_trigger_log_id or clean_id != self._last_trigger_log_id:
+                return False
+            eff_cd = float(self._effective_cooldown_sec(cfg, self._runtime_overrides))
+            quiet_cd_cfg = float(cfg.get("ai_quiet_cooldown_sec", AI_QUIET_COOLDOWN_SEC))
+            short_cd = min(eff_cd, max(0.0, quiet_cd_cfg))
+            self._last_trigger_log_id = ""
+            if self._last_trigger_at <= 0 or eff_cd <= short_cd:
+                return False
+            new_anchor = time.time() - (eff_cd - short_cd)
+            if new_anchor < self._last_trigger_at:
+                self._last_trigger_at = new_anchor
+                logger.info(
+                    "bubble outcome ai_quiet for %s: shortened remaining cooldown from %.0fs to %.0fs",
+                    clean_id,
+                    eff_cd,
+                    short_cd,
+                )
+                return True
+            return False
 
     def get_game_foreground_state(self) -> tuple[bool, str]:
         with self._lock:
@@ -1242,9 +1274,11 @@ class StreamWatcher:
                     self._stats["skipped_stale"] += 1
                     self._stats["last_skip_reason"] = f"stale:{age_ms}ms"
 
+            log_id = f"lg_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}"
             if should_react and final_summary:
                 now_done = time.time()
                 self._last_trigger_at = now_done
+                self._last_trigger_log_id = log_id
                 self._last_trigger_by_scene[scene_policy.scene_type] = now_done
                 if active_scene_fp and not is_game_foreground:
                     self._scene_fingerprints[active_scene_fp] = now_done + float(scene_policy.fingerprint_ttl_sec)
@@ -1275,7 +1309,6 @@ class StreamWatcher:
                 except Exception:
                     state_delta_text = ""
 
-            log_id = f"lg_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}"
             event_payload: dict[str, Any] = {
                 "ok": True,
                 "log_id": log_id,
