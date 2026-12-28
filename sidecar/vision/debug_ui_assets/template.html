@@ -1,0 +1,897 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Local GPU Vision Workbench — 多遊戲視覺認知與訓練台</title>
+  <style>
+/*__DEBUG_CSS__*/
+  </style>
+</head>
+<body>
+  <div class="top">
+    <div>
+      <div class="title-row"><div class="title">👁️ Local GPU Vision Workbench — 多遊戲視覺認知與訓練工作台</div><span class="env-badge">SIDECAR / DEV</span></div>
+      <div class="hdr-pills" id="hdrPills"></div>
+      <div class="meta meta-sub" id="statusLine">載入狀態中...</div>
+    </div>
+    <div class="actions">
+      <label class="meta"><input type="checkbox" id="previewChk" /> 顯示最新一幀（純 RAM）</label>
+      <label class="meta"><input type="checkbox" id="autoChk" checked /> 每 2 秒自動刷新</label>
+      <button id="refreshBtn" type="button">🔄 立即刷新</button>
+      <button id="clearBtn" type="button">🗑️ 清空紀錄</button>
+      <button type="button" class="help-icon-btn" id="quickHelpBtn" data-action="switch-tab" data-tab-target="manual" title="快捷開啟使用手冊" aria-label="開啟使用手冊">?</button>
+    </div>
+  </div>
+
+  <div class="tabs" role="tablist" aria-label="視覺工作台分頁">
+    <button type="button" class="tab-btn active" id="tabbtn-logs" role="tab" aria-selected="true" aria-controls="tab-logs" tabindex="0" data-tab="logs">📋 觀察日誌</button>
+    <button type="button" class="tab-btn" id="tabbtn-stream" role="tab" aria-selected="false" aria-controls="tab-stream" tabindex="-1" data-tab="stream">⚙️ 監測與冷卻</button>
+    <button type="button" class="tab-btn" id="tabbtn-game-atlas" role="tab" aria-selected="false" aria-controls="tab-game-atlas" tabindex="-1" data-tab="game-atlas">🎮 遊戲圖鑑 (Atlas)</button>
+    <button type="button" class="tab-btn" id="tabbtn-wow-cal" role="tab" aria-selected="false" aria-controls="tab-wow-cal" tabindex="-1" data-tab="wow-cal">🔌 WoW Bridge & ROI</button>
+    <button type="button" class="tab-btn" id="tabbtn-wow-samples" role="tab" aria-selected="false" aria-controls="tab-wow-samples" tabindex="-1" data-tab="wow-samples">📚 範例庫與飛輪</button>
+    <button type="button" class="tab-btn manual-tab" id="tabbtn-manual" role="tab" aria-selected="false" aria-controls="tab-manual" tabindex="-1" data-tab="manual">📖 使用手冊</button>
+  </div>
+
+  <!-- TAB 1: LOGS -->
+  <div class="tab-pane active" id="tab-logs" role="tabpanel" aria-labelledby="tabbtn-logs">
+    <div class="quick-bar" id="logsQuickBar">
+      <div class="q-left" id="logsQuickChips">
+        <span class="hpill">載入即時冷卻狀態中...</span>
+      </div>
+      <div class="q-right">
+        <button type="button" id="logsQuickToggleBtn" data-action="toggle-stream-runtime">⏸️ 暫停／啟動</button>
+        <button type="button" id="logsQuickTestBtn" data-action="run-quick-test">⚡ 立即試跑</button>
+        <button type="button" class="primary" data-action="switch-tab" data-tab-target="stream">⚙️ 調整冷卻</button>
+      </div>
+    </div>
+    <div class="filter-bar mb-sm" id="logFilterBar">
+      <span class="meta align-center">類型：</span>
+      <button type="button" class="filter-btn active" data-filter="all">全部 <span id="cntAll"></span></button>
+      <button type="button" class="filter-btn" data-filter="proactive">💬 PROACTIVE（4K 精讀／主動反應） <span id="cntProactive"></span></button>
+      <button type="button" class="filter-btn" data-filter="stream">📡 STREAM（Stage 1 低清快篩） <span id="cntStream"></span></button>
+      <button type="button" class="filter-btn" data-filter="capture">📸 CAPTURE（手動截圖辨識） <span id="cntCapture"></span></button>
+    </div>
+    <div class="filter-bar" id="statusFilterBar">
+      <span class="meta align-center">狀態（可多選）：</span>
+      <button type="button" class="filter-btn active" data-status="all">全部狀態</button>
+      <button type="button" class="filter-btn" data-status="react">🟢 REACT <span id="stCnt_react"></span></button>
+      <button type="button" class="filter-btn" data-status="bubble_shown">💬 已顯示 BUBBLE <span id="stCnt_bubble_shown"></span></button>
+      <button type="button" class="filter-btn" data-status="bubble_missed">🚫 REACT 未顯示 <span id="stCnt_bubble_missed"></span></button>
+      <button type="button" class="filter-btn" data-status="trigger">⚡ TRIGGER <span id="stCnt_trigger"></span></button>
+      <button type="button" class="filter-btn" data-status="pass">⚪ PASS <span id="stCnt_pass"></span></button>
+      <button type="button" class="filter-btn" data-status="quiet">🔵 QUIET <span id="stCnt_quiet"></span></button>
+      <button type="button" class="filter-btn" data-status="ok">✅ OK <span id="stCnt_ok"></span></button>
+      <button type="button" class="filter-btn" data-status="skipped_static">⏸️ SKIPPED <span id="stCnt_skipped_static"></span></button>
+      <button type="button" class="filter-btn" data-status="blocked">🛡️ BLOCKED <span id="stCnt_blocked"></span></button>
+    </div>
+    <div class="preview-box" id="previewBox"><img id="previewImg" alt="最新擷取畫面預覽（純記憶體）" /></div>
+    <div class="list" id="logList"><div class="empty">尚無觀察紀錄，待桌寵主動掃描一次或點擊「測試辨識畫面」後顯示。</div></div>
+  </div>
+
+  <!-- TAB 1.5: STREAM WATCHER & COOLDOWN SETTINGS -->
+  <div class="tab-pane" id="tab-stream" role="tabpanel" aria-labelledby="tabbtn-stream">
+    <div class="grid-stream">
+      <div class="panel">
+        <div class="row row-between-sm">
+          <h3 class="m-0">⚙️ 主動監測與冷卻設定</h3>
+          <button type="button" data-action="switch-tab" data-tab-target="manual" data-scroll-id="manual-cooldowns" class="btn-xs">📖 參數說明</button>
+        </div>
+        <div class="meta meta-break mb-md" id="streamCfgPath"></div>
+
+        <div class="preset-bar">
+          <span class="meta align-center">快捷預設：</span>
+          <button type="button" class="preset-btn" data-action="apply-stream-preset" data-preset="game_quiet">🎮 遊戲低干擾</button>
+          <button type="button" class="preset-btn" data-action="apply-stream-preset" data-preset="balanced">⚖️ 均衡日常</button>
+          <button type="button" class="preset-btn" data-action="apply-stream-preset" data-preset="active">💬 積極互動</button>
+          <button type="button" class="preset-btn" data-action="apply-stream-preset" data-preset="focus">🤫 安靜專注</button>
+        </div>
+
+        <div class="cfg-group">
+          <div class="cfg-group-title"><span>1. 引擎與畫質</span><span class="meta">熱重載</span></div>
+          <div class="field"><label><input type="checkbox" id="stEnabledChk" checked /> 啟用標準主動監測（整合 OS 雜訊過濾、視窗切換防抖與新鮮度保護）</label></div>
+          <div class="field"><label><input type="checkbox" id="stWowOnlyChk" /> 僅於魔獸世界前景時執行監測 (WoW Only)</label></div>
+          <div class="field-row">
+            <div class="field">
+              <label for="stPipelineModeSel">分析模式</label>
+              <select id="stPipelineModeSel">
+                <option value="single_pass" selected>⚡ 單次直讀（推薦）</option>
+                <option value="two_stage">🎞️ 兩段式（Stage 1→2）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="stProactiveResSel">分析解析度（清晰 vs 速度）</label>
+              <select id="stProactiveResSel">
+                <option value="0x0">🔄 跟隨桌寵設定（預設）</option>
+                <option value="960x540">540p（960×540 · 最快）</option>
+                <option value="1280x720">720p（1280×720 · 均衡）</option>
+                <option value="1600x900">900p（1600×900 · 清晰）</option>
+                <option value="1920x1080">1080p（1920×1080 · 高清）</option>
+                <option value="2560x1440">2K（2560×1440 · 極清）</option>
+                <option value="3840x2160">4K（3840×2160 · 原生）</option>
+              </select>
+            </div>
+          </div>
+          <div id="legacyTwoStageBlock" class="legacy-dim" style="margin-top:4px;padding-top:6px;border-top:1px dashed rgba(255,255,255,0.1);">
+            <div class="field">
+              <label>兩段式 Stage 1 快篩畫面模式（單次直讀模式下不適用）</label>
+              <div style="display:flex;gap:8px;margin-top:3px;flex-wrap:wrap;">
+                <button type="button" class="slot-btn" id="stModeSingleBtn" style="border-color:#74b9ff;font-size:11px;">🖼️ 單張低清 (640×360)</button>
+                <button type="button" class="slot-btn" id="stModeStripBtn" style="border-color:#50e678;font-size:11px;">🎞️ 3 幀動態條 (T-6/T-3/NOW)</button>
+              </div>
+            </div>
+            <div class="field mb-0">
+              <label for="stHiresSourceSel">Stage 2 精讀畫面來源（僅兩段式）</label>
+              <select id="stHiresSourceSel">
+                <option value="trigger_frame">⚡ 觸發當下 RAM 原幀（推薦）</option>
+                <option value="fresh_capture">📸 觸發後即時重新擷取</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div class="cfg-group">
+          <div class="cfg-group-title"><span>2. 通用／遊戲冷卻與防抖</span><span class="meta">單位：秒</span></div>
+          <div class="ov-note" id="stCooldownOvNote"></div>
+          <div class="field-row">
+            <div class="field">
+              <label for="stCooldownInput">命中後反應冷卻（全局／遊戲，15–600）</label>
+              <input type="number" id="stCooldownInput" min="15" max="600" step="5" value="120" />
+            </div>
+            <div class="field">
+              <label for="stAiQuietCooldownInput">AI 靜音短冷卻（0=無冷卻，0–600）</label>
+              <input type="number" id="stAiQuietCooldownInput" min="0" max="600" step="10" value="60" />
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label for="stIntervalInput">掃描頻率（1.5–30）</label>
+              <input type="number" id="stIntervalInput" min="1.5" max="30" step="0.5" value="4" />
+            </div>
+            <div class="field">
+              <label for="stSettleInput">切視窗穩定等待（0.4–5）</label>
+              <input type="number" id="stSettleInput" min="0.4" max="5" step="0.2" value="1.8" />
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label for="stMaxStaleInput">畫面過期上限（4–30）</label>
+              <input type="number" id="stMaxStaleInput" min="4" max="30" step="1" value="12" />
+            </div>
+            <div class="field">
+              <label for="stGlobalDiffInput">全畫面變動門檻 (Diff)</label>
+              <input type="number" id="stGlobalDiffInput" min="0.3" max="20" step="0.2" value="2.2" />
+            </div>
+          </div>
+          <div class="field mb-0">
+            <label for="stRoiDiffInput">WoW ROI 局部變動門檻</label>
+            <input type="number" id="stRoiDiffInput" min="0.5" max="25" step="0.2" value="2.6" />
+          </div>
+        </div>
+
+        <div class="cfg-group">
+          <div class="cfg-group-title"><span>3. 非遊戲／瀏覽器防洗版冷卻</span><span class="meta">Chrome / YouTube 等</span></div>
+          <div class="field-row">
+            <div class="field">
+              <label for="stVideoCooldownInput">影片／YouTube 冷卻（0=跟隨全局）</label>
+              <input type="number" id="stVideoCooldownInput" min="0" max="3600" step="30" value="300" />
+            </div>
+            <div class="field">
+              <label for="stVideoDwellInput">影片停留觸發秒數（5–120）</label>
+              <input type="number" id="stVideoDwellInput" min="5" max="120" step="5" value="20" />
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label for="stNonGameCooldownInput">其他非遊戲冷卻（0=內建預設）</label>
+              <input type="number" id="stNonGameCooldownInput" min="0" max="3600" step="30" value="0" />
+            </div>
+            <div class="field">
+              <label for="stNonGameQuietTtlInput">本地 quiet 防重掃 TTL（0=關閉）</label>
+              <input type="number" id="stNonGameQuietTtlInput" min="0" max="1800" step="15" value="120" />
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label for="stCrossSceneGapInput">跨場景最短間隔（5–180）</label>
+              <input type="number" id="stCrossSceneGapInput" min="5" max="180" step="5" value="25" />
+            </div>
+            <div class="field">
+              <label for="stNonGameOcrIntervalInput">報錯 OCR 掃描間隔（1.5–30）</label>
+              <input type="number" id="stNonGameOcrIntervalInput" min="1.5" max="30" step="0.5" value="4" />
+            </div>
+          </div>
+          <div class="field mb-0"><label><input type="checkbox" id="stNonGameOcrChk" checked /> 啟用非遊戲報錯 OCR 快速通道（Terminal / IDE）</label></div>
+        </div>
+
+        <div class="cfg-group mb-sm">
+          <div class="cfg-group-title"><span>4. 魔獸世界專屬警報門檻</span><span class="meta">Bridge 即時偵測</span></div>
+          <div class="field">
+            <label for="stWowDeathCooldownInput">WoW 死亡／跑屍冷卻（秒，0=關閉）</label>
+            <input type="number" id="stWowDeathCooldownInput" min="0" max="3600" step="30" value="300" />
+          </div>
+          <div class="field-row mb-0">
+            <div class="field mb-0">
+              <label for="stWowOtCooldownInput">WoW OT 播報冷卻（秒，0=關閉）</label>
+              <input type="number" id="stWowOtCooldownInput" min="0" max="3600" step="30" value="600" />
+            </div>
+            <div class="field mb-0">
+              <label for="stWowOtMinGroupInput">WoW OT 最少隊伍人數（2–40）</label>
+              <input type="number" id="stWowOtMinGroupInput" min="2" max="40" step="1" value="3" />
+            </div>
+          </div>
+        </div>
+
+        <div class="save-bar">
+          <button class="primary" id="saveStreamCfgBtn" type="button">💾 儲存監測設定</button>
+          <button id="toggleStreamRunBtn" type="button">▶️ 啟動／暫停背景監測</button>
+          <span class="status-toast mt-0" id="streamStatusMsg"></span>
+        </div>
+      </div>
+
+      <div class="panel stream-sticky">
+        <div class="row row-between-lg">
+          <strong class="heading-sm">💓 即時心跳與最新分析畫面預覽</strong>
+          <div class="row m-0">
+            <button id="testScoutOnceBtn" type="button">⚡ 立即試跑一次</button>
+            <button id="testFullCascadeBtn" type="button">🔥 強制完整精讀</button>
+          </div>
+        </div>
+        <div class="wow-chips mb-md" id="streamMetricChips"></div>
+        <div class="wow-chips mb-lg" id="streamCooldownChips"></div>
+        <div class="ev" id="streamLastScoutBox">尚未執行分析。</div>
+        <div class="mt-lg">
+          <div class="meta mb-sm">🎞️ 最新一次送入 VLM 的畫面：</div>
+          <img id="streamScoutPreviewImg" alt="最近一次 Stage 1 快篩預覽" class="scout-preview-img" />
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- TAB 2: WOW CALIBRATOR -->
+  <div class="tab-pane" id="tab-wow-cal" role="tabpanel" aria-labelledby="tabbtn-wow-cal">
+    <div class="panel panel-bridge">
+      <div class="row row-between-md">
+        <div class="row m-0">
+          <strong class="heading-sm">🔌 GeminiPetBridge 官方 API 遙測即時檢測</strong>
+          <span class="badge b-skipped_static" id="bridgeLiveBadge">尚未檢測</span>
+        </div>
+        <div class="row m-0">
+          <button class="primary" id="bridgeDelayTestBtn" type="button" title="點擊後 3 秒內 Alt+Tab 切換至 WoW 畫面即可即時解碼">⏱️ 3 秒後即時檢測 Bridge</button>
+          <button id="bridgePollNowBtn" type="button">🔄 讀取即時／快取遙測</button>
+          <label class="meta check-inline-tight"><input type="checkbox" id="bridgeAutoChk" /> 每 2 秒自動刷新</label>
+        </div>
+      </div>
+      <div class="status-toast mt-0 mb-md" id="bridgeTestStatusMsg"></div>
+      <div class="wow-chips mb-md" id="bridgeLiveChips"></div>
+      <pre class="sample-json" id="bridgeRawJson" style="max-height:170px;margin:0;">點擊「⏱️ 3 秒後即時檢測 Bridge」再 Alt+Tab 切入 WoW，即可即時驗證左上角像素橋接解碼結果。</pre>
+    </div>
+    <div class="grid-2">
+      <div class="panel">
+        <h3>⚙️ WoW 特化設定</h3>
+        <div class="meta mb-lg meta-break" id="wowProfilePath"></div>
+        <div class="field"><label><input type="checkbox" id="wowEnabledChk" checked /> 啟用魔獸世界專屬 Schema + 防混淆規則</label></div>
+        <div class="field"><label><input type="checkbox" id="wowHudStripChk" checked /> 合成 4K 原清 HUD 放大條（細字清晰 3–4 倍）</label></div>
+        <div class="field"><label><input type="checkbox" id="wowFewShotChk" checked /> 自動注入已修正的 Few-Shot 標準範例</label></div>
+        <div class="field">
+          <label for="wowMaxFewShot">每次推論最多注入範例數（0–3）</label>
+          <input type="number" id="wowMaxFewShot" min="0" max="3" value="2" />
+        </div>
+
+        <hr class="divider" />
+        <h3>🧙‍♂️ 主人角色名單（Roster）</h3>
+        <div class="meta mb-md">填寫您的主要／分身角色名稱，系統即可精準區分「玩家 vs Boss／隊友」。</div>
+        <div id="charList"></div>
+        <div class="form-inline">
+          <input type="text" id="newCharName" placeholder="角色名（如 ZeroMage）" />
+          <input type="text" id="newCharClass" placeholder="職業（如 法師）" />
+        </div>
+        <div class="form-inline">
+          <input type="text" id="newCharRole" placeholder="定位（DPS/Tank/Heal）" />
+          <select id="newCharVer">
+            <option value="forever">WoW Forever</option>
+            <option value="retail">WoW Retail</option>
+            <option value="all">全版本共用</option>
+          </select>
+          <button id="addCharBtn" type="button">➕ 新增</button>
+        </div>
+
+        <hr class="divider" />
+        <h3>📐 已設定 ROI 座標（<span id="roiVerBadge">forever</span>）</h3>
+        <div id="roiCoordList"></div>
+        <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;">
+          <button class="primary" id="saveWowProfileBtn" type="button">💾 儲存 WoW 設定</button>
+          <button class="danger" id="clearAllRoisBtn" type="button">清空此版本框線</button>
+        </div>
+        <div class="status-toast" id="calStatusMsg"></div>
+      </div>
+
+      <div class="panel">
+        <div class="row row-between-lg">
+          <div class="row m-0">
+            <strong class="heading-sm">🎯 ROI 拖曳框選工具</strong>
+            <select id="calVersionSelect">
+              <option value="forever">WoW Forever（永恆版）</option>
+              <option value="retail">WoW Retail（正式服）</option>
+            </select>
+          </div>
+          <div class="row m-0">
+            <button id="calDelayCapBtn" type="button" title="點擊後 3 秒內 Alt+Tab 切換至 WoW 畫面即可自動擷取">⏱️ 3 秒後擷取 WoW 畫面</button>
+            <button id="calNowCapBtn" type="button">📸 立即擷取</button>
+            <button id="calLoadLatestBtn" type="button">🖼️ 載入最新 WoW 幀</button>
+            <button id="calPreviewCompositeBtn" type="button">🧪 預覽 4K 合成效果</button>
+          </div>
+        </div>
+        <div class="meta mb-md">步驟：1) 擷取或載入 WoW 截圖 → 2) 點擊下方標籤按鈕 → 3) 於圖片上拖曳框選對應區域 → 4) 點擊左側「💾 儲存 WoW 設定」。</div>
+        <div class="slot-bar" id="slotBtnBar"></div>
+        <div class="canvas-wrap">
+          <canvas id="roiCanvas" width="960" height="540"></canvas>
+        </div>
+        <div id="compositePreviewWrap" style="display:none;margin-top:12px;">
+          <div class="row" style="justify-content:space-between;">
+            <span class="meta">🧪 合成效果預覽（實際送交 VLM 的圖片：頂部 4K 放大 HUD 條 + 底部標框全景）</span>
+            <button type="button" data-action="hide-element" data-target-id="compositePreviewWrap">收起預覽</button>
+          </div>
+          <img id="compositePreviewImg" alt="WoW 合成效果預覽圖" class="composite-preview-img" />
+          <div id="compositePreviewStats" class="ev hidden-mt"></div>
+          <div id="partyDebugWrap" class="hidden-mt">
+            <div class="meta" style="margin-bottom:4px;">🔍 [PARTY] 色塊放大核對圖（逐格編號 #1..#N）：</div>
+            <img id="partyDebugImg" alt="隊伍色塊放大核對圖" class="party-debug-img" />
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- TAB: GAME VISUAL ATLAS -->
+  <div class="tab-pane" id="tab-game-atlas" role="tabpanel" aria-labelledby="tabbtn-game-atlas">
+    <div class="panel panel-hero-accent">
+      <div class="row row-center-between">
+        <div>
+          <strong class="heading-md">🎮 通用遊戲視覺圖鑑 & 物件認知（Visual Atlas + 知識卡）</strong>
+          <div class="meta">以純本機 OpenCV 視覺特徵比對（&lt;5ms、免重訓模型）精準辨識《異環》等遊戲的操作角色／隊伍／Boss／物件，並自動將準確名稱與角色設定注入 VLM 與廣東話反應。</div>
+        </div>
+        <div class="row">
+          <select id="atlasGameSelect" style="min-width:220px;background:#0b0e19;color:#eef2ff;border:1px solid #2b3452;border-radius:8px;padding:6px 10px;font-size:13px;"></select>
+          <button type="button" id="atlasNewGameBtn">➕ 新增遊戲</button>
+          <button type="button" class="primary" id="atlasSaveProfileBtn">💾 儲存遊戲設定 & ROI</button>
+        </div>
+      </div>
+      <div class="field-row" style="margin-top:10px;grid-template-columns:1.1fr 1.1fr 1fr 0.7fr 0.7fr 0.7fr 0.8fr;">
+        <div class="field"><label>遊戲顯示名稱</label><input type="text" id="atlasDispName" placeholder="異環 (Neverness to Everness)" /></div>
+        <div class="field"><label>匹配進程（逗號分隔）</label><input type="text" id="atlasProcs" placeholder="nteglobalgame.exe, htgame.exe" /></div>
+        <div class="field"><label>匹配標題關鍵字</label><input type="text" id="atlasTitles" placeholder="異環, neverness" /></div>
+        <div class="field"><label>本機比對門檻</label><input type="number" id="atlasThreshold" min="0.45" max="0.95" step="0.02" value="0.68" /></div>
+        <div class="field"><label>自動入庫門檻(2A)</label><input type="number" id="atlasAutoEnrollTh" min="0.55" max="0.98" step="0.02" value="0.85" /></div>
+        <div class="field"><label>每日雲端上限(0=不限)</label><input type="number" id="atlasDailyCap" min="0" max="2000" step="10" value="150" /></div>
+        <div class="field">
+          <label>開關</label>
+          <div class="stack-xs">
+            <label class="check-inline"><input type="checkbox" id="atlasEnabledChk" checked /> 啟用圖鑑</label>
+            <label class="check-inline"><input type="checkbox" id="atlasAutoLearnChk" checked /> 🤖 自動學習</label>
+          </div>
+        </div>
+      </div>
+      <div class="meta toast-inline" id="atlasProfileMsg"></div>
+    </div>
+
+    <div class="grid-2" style="grid-template-columns:1.25fr 0.95fr;">
+      <!-- LEFT: LIVE CALIBRATION CANVAS & ONE-CLICK REGISTER -->
+      <div class="panel">
+        <div class="row row-between-md">
+          <strong class="heading-sm">📐 步驟 1：擷取遊戲畫面 → 框選 ROI 或擷取角色頭像</strong>
+          <div class="row">
+            <button type="button" class="primary" id="atlasCaptureDelayBtn">⏱️ 3 秒後擷取（切入遊戲用）</button>
+            <button type="button" id="atlasCaptureNowBtn">📸 立即擷取</button>
+            <button type="button" id="atlasAutoCalBtn" title="將目前截圖交給雲端 Gemini Vision 自動框選所有 HUD 槽位">🤖 雲端自動框選 HUD</button>
+            <button type="button" id="atlasTestMatchBtn">🧪 即時測試辨識</button>
+          </div>
+        </div>
+        <div class="meta mb-md" id="atlasCaptureInfo">提示：點擊「⏱️ 3 秒後擷取」後立即 Alt+Tab 切換至《異環》遊戲畫面，返回後即可直接於截圖上拖曳框選角色頭像與 HUD 區域。</div>
+
+        <div class="slot-btns mb-md" id="atlasSlotBtns"></div>
+        <div class="row" style="margin-bottom:8px;justify-content:space-between;">
+          <span class="meta" id="atlasActiveSlotHint">選擇一個槽位並於下方截圖拖曳框選</span>
+          <button type="button" id="atlasClearSlotBtn" class="btn-sm">🧹 清除此 ROI</button>
+        </div>
+
+        <div class="canvas-wrap">
+          <canvas id="atlasCanvas" width="960" height="540"></canvas>
+        </div>
+
+        <div class="panel" style="margin-top:12px;background:#0e1220;border-color:#2c3658;">
+          <strong style="font-size:13px;">➕ 步驟 2：從目前截圖裁切並註冊角色／物件到圖鑑</strong>
+          <div class="meta" id="atlasCropBoxInfo" style="margin:4px 0 8px;">尚未選取裁切框（請先擷取畫面，點選已標定的 ROI 槽位或直接拖曳框選頭像）。</div>
+          <div class="field-row">
+            <div class="field"><label>角色／物件名稱（必填，同名會自動加多一張角度圖）</label><input type="text" id="atlasEntName" placeholder="例如：娜娜莉 / 薄荷 / 早霧" /></div>
+            <div class="field">
+              <label>類別</label>
+              <select id="atlasEntCategory">
+                <option value="character">character（角色）</option>
+                <option value="boss">boss（Boss）</option>
+                <option value="enemy">enemy（敵人）</option>
+                <option value="npc">npc（NPC）</option>
+                <option value="item">item（道具/裝備）</option>
+                <option value="vehicle">vehicle（載具）</option>
+                <option value="location">location（地點/地標）</option>
+                <option value="ui">ui（介面狀態）</option>
+              </select>
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field"><label>別名／英文名（選填，OCR 亦會自動匹配）</label><input type="text" id="atlasEntAliases" placeholder="例如：Nanally, 納納莉" /></div>
+            <div class="field"><label>關鍵字標籤（選填，逗號分隔）</label><input type="text" id="atlasEntTags" placeholder="例如：異環, 貓耳, 近戰" /></div>
+          </div>
+          <div class="field">
+            <label>角色／物件知識卡（Lore — 桌寵辨識到目標時會參考此描述回應）</label>
+            <textarea id="atlasEntLore" rows="2" placeholder="例如：紅髮貓耳少女，個性率直帶點傲嬌，擅長高速近戰輸出，為玩家常用主力。"></textarea>
+          </div>
+          <div class="row" style="justify-content:space-between;margin-top:6px;">
+            <span class="meta" id="atlasSaveEntMsg" style="color:#7ef5b5;"></span>
+            <button type="button" class="primary" id="atlasAddEntBtn">📥 裁切並存入圖鑑</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- RIGHT: LIVE MATCH RESULT & REGISTERED ATLAS ENTRIES -->
+      <div style="display:flex;flex-direction:column;gap:12px;">
+        <div class="panel">
+          <div class="row row-between-sm">
+            <strong class="heading-sm">🤖 自動學習狀態 & 待確認候選 <span class="meta" id="atlasCandCount">(0)</span></strong>
+            <span class="meta" id="atlasAutoMeta">今日雲端：0</span>
+          </div>
+          <div id="atlasPendingList" style="display:flex;flex-direction:column;gap:8px;margin-bottom:8px;">
+            <div class="meta">暫無低信心待確認項目（≥85% 信心度會自動直接入庫）。</div>
+          </div>
+          <div id="atlasAutoEvents" style="display:flex;flex-direction:column;gap:4px;max-height:140px;overflow-y:auto;"></div>
+        </div>
+
+        <div class="panel">
+          <div class="row row-between-sm">
+            <strong class="heading-sm">🧪 即時辨識測試結果 (&lt;5ms)</strong>
+            <span class="meta" id="atlasTestTiming">-</span>
+          </div>
+          <div id="atlasTestResult" class="meta">擷取遊戲畫面並完成 ROI 標定後，點擊「🧪 即時測試辨識」即可檢視每個槽位的命中角色、相似度分數與注入 VLM 的 Ground Truth。</div>
+        </div>
+
+        <div class="panel" style="flex:1;">
+          <div class="row row-between-md">
+            <strong class="heading-sm">📚 已登錄角色／物件圖鑑 <span class="meta" id="atlasEntCount">(0)</span></strong>
+            <button type="button" id="atlasReloadBtn" class="btn-sm">🔄 重新載入</button>
+          </div>
+          <div id="atlasEntriesList" style="display:flex;flex-direction:column;gap:10px;max-height:680px;overflow-y:auto;">
+            <div class="empty">此遊戲尚未登錄角色或物件圖鑑。</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- TAB 4: MULTI-GAME GOLDEN SAMPLES & TEACHER FLYWHEEL (STAGE B) -->
+  <div class="tab-pane" id="tab-wow-samples" role="tabpanel" aria-labelledby="tabbtn-wow-samples">
+    <div class="panel panel-hero-success">
+      <div class="row row-center-between">
+        <div>
+          <strong class="heading-md">📚 多遊戲標準範例庫 &amp; 自動訓練飛輪（Dynamic Few-Shot ＋ LoRA JSONL）</strong>
+          <div class="meta" id="samplesMetaLine">載入中...</div>
+        </div>
+        <div class="row">
+          <select id="samplesGameFilter" style="min-width:160px;background:#0b0e19;color:#eef2ff;border:1px solid #2b3452;border-radius:8px;padding:6px 10px;font-size:12.5px;">
+            <option value="all">全部遊戲</option>
+            <option value="nte">異環 (nte)</option>
+            <option value="wow-forever">WoW Forever</option>
+            <option value="wow-retail">WoW Retail</option>
+          </select>
+          <button id="reloadSamplesBtn" type="button">🔄 重新載入</button>
+          <button id="saveFlywheelCfgBtn" type="button" class="primary">💾 儲存飛輪設定</button>
+        </div>
+      </div>
+
+      <div style="margin-top:10px;background:#0c101d;border:1px solid #263150;border-radius:8px;padding:8px 10px;">
+        <div class="row" style="justify-content:space-between;margin-bottom:5px;">
+          <span style="font-size:12.5px;font-weight:600;color:#d6e4ff;" id="loraProgressLabel">Stage C LoRA 訓練就緒進度：0 / 200 筆</span>
+          <span class="meta" id="flywheelLiveMeta">今日 Teacher：0/40</span>
+        </div>
+        <div style="height:8px;background:#1a2136;border-radius:999px;overflow:hidden;">
+          <div id="loraProgressBar" style="height:100%;width:0%;background:linear-gradient(90deg,var(--gp-accent),var(--gp-success));transition:width 0.3s var(--gp-ease);"></div>
+        </div>
+        <div class="wow-chips mt-sm" id="samplesByGameChips"></div>
+      </div>
+
+      <div class="field-row" style="margin-top:10px;grid-template-columns:1.1fr 0.65fr 0.65fr 0.65fr 0.7fr 0.85fr 0.75fr;">
+        <div class="field">
+          <label>自動飛輪開關</label>
+          <div class="stack-xs">
+            <label class="check-inline"><input type="checkbox" id="fwAutoHarvestChk" checked /> 📸 自動採樣 + Teacher 標註</label>
+            <label class="check-inline"><input type="checkbox" id="fwDynFewShotChk" checked /> 🎯 動態 DINOv2 Few-Shot</label>
+          </div>
+        </div>
+        <div class="field"><label>採樣間隔(秒)</label><input type="number" id="fwIntervalSec" min="15" max="600" step="5" value="45" /></div>
+        <div class="field"><label>多樣性去重</label><input type="number" id="fwDivTh" min="0.70" max="0.98" step="0.02" value="0.88" /></div>
+        <div class="field"><label>自動入庫門檻</label><input type="number" id="fwAutoApproveTh" min="0.65" max="0.99" step="0.02" value="0.90" /></div>
+        <div class="field"><label>每日上限(0不限)</label><input type="number" id="fwDailyCap" min="0" max="500" step="5" value="40" /></div>
+        <div class="field">
+          <label>Teacher 思考深度</label>
+          <select id="fwThinkingLevel">
+            <option value="LOW">LOW（最快／節省 token）</option>
+            <option value="MEDIUM" selected>MEDIUM（預設平衡）</option>
+            <option value="HIGH">HIGH（最深／精細）</option>
+          </select>
+        </div>
+        <div class="field"><label>Few-Shot數(0-2)</label><input type="number" id="fwMaxFewShot" min="0" max="2" step="1" value="1" /></div>
+      </div>
+      <div class="meta toast-inline" id="flywheelMsg"></div>
+      <div id="flywheelEvents" style="margin-top:6px;display:flex;flex-direction:column;gap:3px;max-height:90px;overflow-y:auto;"></div>
+    </div>
+
+    <div class="panel panel-compare" id="thinkingComparePanel">
+      <div class="row row-between-md">
+        <div>
+          <strong class="heading-sm">🔬 Teacher 思考深度對比（LOW vs MEDIUM vs HIGH）</strong>
+          <span class="meta" id="thinkingCompareMeta" style="margin-left:8px;"></span>
+        </div>
+        <button type="button" data-action="hide-element" data-target-id="thinkingComparePanel">✕ 收起</button>
+      </div>
+      <div id="thinkingCompareGrid" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;"></div>
+    </div>
+
+    <div class="panel panel-warn">
+      <div class="row row-between-md">
+        <strong class="heading-sm">🟡 待審核 Teacher 草稿 <span class="meta" id="draftsCountBadge">(0)</span></strong>
+        <span class="meta">信心 ≥ 90% 已自動入庫；50%–89% 會暫存於此處等待人工確認</span>
+      </div>
+      <div class="sample-grid" id="draftsGrid"><div class="empty">暫無待審核草稿。正常遊玩《異環》或 WoW 即可自動採樣並送交雲端 Teacher 標註。</div></div>
+    </div>
+
+    <div class="panel">
+      <div class="row row-between-md">
+        <strong class="heading-sm">✅ 已驗證標準範例（自動驅動 Few-Shot ＆ 同步寫入 LoRA JSONL）</strong>
+      </div>
+      <div class="sample-grid" id="sampleGrid"><div class="empty">暫無標準範例。開啟自動飛輪正常遊玩，或於「即時觀察日誌」點擊「🤖 Teacher 標註」即可累積。</div></div>
+    </div>
+  </div>
+
+  <!-- TAB 5: MANUAL PAGE -->
+  <div class="tab-pane" id="tab-manual" role="tabpanel" aria-labelledby="tabbtn-manual">
+    <div class="manual-wrap">
+      <div class="panel manual-top">
+        <div>
+          <strong class="heading-lg">📖 Local GPU Vision Workbench 使用手冊</strong>
+          <div class="meta" style="margin-top:3px;">系統流程、冷卻參數、設定優先序、狀態標籤與常見問題排錯</div>
+        </div>
+        <input type="text" id="manualSearchInput" aria-label="搜尋使用手冊關鍵字" placeholder="🔎 搜尋關鍵字（例如：video、ai_quiet、Atlas、優先序）" style="min-width:290px;max-width:100%;" />
+      </div>
+
+      <div class="manual-nav">
+        <a href="#manual-arch">1. 系統流程</a>
+        <a href="#manual-tabs">2. 分頁功能</a>
+        <a href="#manual-cooldowns">3. 冷卻與防重</a>
+        <a href="#manual-files">4. 設定檔優先序</a>
+        <a href="#manual-badges">5. 徽章與標籤</a>
+        <a href="#manual-faq">6. 常見問題</a>
+        <a href="#manual-reload">7. 生效與重啟</a>
+      </div>
+
+      <section class="manual-sec" id="manual-arch">
+        <h3><span>1. 系統總覽與資料流</span><button type="button" data-action="switch-tab" data-tab-target="logs">查看觀察日誌 →</button></h3>
+        <p>主動畫面陪伴採用「本機視覺感測＋雲端／本機反應判斷」雙層架構，所有原始截圖僅保留於本機記憶體，不會上傳雲端：</p>
+        <div class="manual-flow">
+          <span class="m-node">1. DXGI 隨選擷取</span><span class="m-arrow">→</span>
+          <span class="m-node">2. 防抖／冷卻／去重</span><span class="m-arrow">→</span>
+          <span class="m-node">3. WoW Bridge / Atlas / OCR</span><span class="m-arrow">→</span>
+          <span class="m-node">4. 本機 VLM 摘要 (Qwen)</span><span class="m-arrow">→</span>
+          <span class="m-node">5. 新鮮度檢查</span><span class="m-arrow">→</span>
+          <span class="m-node">6. Gemini 決定是否回應</span><span class="m-arrow">→</span>
+          <span class="m-node">7. Bubble 顯示並回報</span>
+        </div>
+        <ul>
+          <li><code>stream_watcher.py</code> 負責前景視窗追蹤、冷卻與場景去重，並於 <code>REACT</code> 發生時推送事件予桌面端。</li>
+          <li>桌面端收到事件後呼叫雲端 <code>/v1/pet/screen-react</code>（或本機模型），最後透過 <code>POST /v1/vision/logs/outcome</code> 將實際結果（<code>shown</code> / <code>ai_quiet</code> / <code>skipped</code> / <code>error</code>）寫回日誌並視情況縮短冷卻。</li>
+        </ul>
+      </section>
+
+      <section class="manual-sec" id="manual-tabs">
+        <h3><span>2. 分頁功能導覽</span></h3>
+        <div class="manual-grid">
+          <div class="manual-mini">
+            <strong>📋 觀察日誌</strong>
+            <p>檢視最近 40 筆主動／手動分析紀錄及 60 筆 Stage 1 快篩紀錄；上方快捷列可即時檢視冷卻與暫停／試跑；每筆可送交 Teacher 標註或修正為 WoW 範例。</p>
+            <button type="button" data-action="switch-tab" data-tab-target="logs">前往</button>
+          </div>
+          <div class="manual-mini">
+            <strong>⚙️ 監測與冷卻</strong>
+            <p>集中管理分析模式、解析度、快捷預設、遊戲全局冷卻、影片／非遊戲防洗版冷卻、OCR 快速通道與 WoW 死亡／OT 警報門檻；修改後即時寫入並熱生效。</p>
+            <button type="button" data-action="switch-tab" data-tab-target="stream">前往</button>
+          </div>
+          <div class="manual-mini">
+            <strong>🎮 遊戲圖鑑 (Atlas)</strong>
+            <p>以本機 DINOv2 / OpenCV 特徵辨識《異環》等遊戲角色、隊伍與物件，支援 ROI 標定、參考圖管理、知識卡編輯及背景自動學習審核。</p>
+            <button type="button" data-action="switch-tab" data-tab-target="game-atlas">前往</button>
+          </div>
+          <div class="manual-mini">
+            <strong>🔌 WoW Bridge & ROI</strong>
+            <p>驗證 <code>GeminiPetBridge</code> 左上角像素遙測，管理玩家角色名單（區分自己 vs 隊友／Boss），以及標定 Details / 警報區域 4K 合成框線。</p>
+            <button type="button" data-action="switch-tab" data-tab-target="wow-cal">前往</button>
+          </div>
+          <div class="manual-mini">
+            <strong>📚 範例庫與飛輪</strong>
+            <p>管理多遊戲標準範例、待審核 Teacher 草稿、動態 Few-Shot 注入與 LoRA JSONL 訓練資料進度，並支援 LOW / MEDIUM / HIGH 思考深度對比。</p>
+            <button type="button" data-action="switch-tab" data-tab-target="wow-samples">前往</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="manual-sec" id="manual-cooldowns">
+        <h3><span>3. 冷卻與防重機制詳解</span><button type="button" data-action="switch-tab" data-tab-target="stream">調整冷卻 →</button></h3>
+        <table class="manual-tbl">
+          <thead>
+            <tr><th>參數鍵名</th><th>預設／範圍</th><th>設為 0 的含義</th><th>實際行為說明</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>react_cooldown_sec</code></td><td>120（15–600）</td><td>不適用</td><td><strong>全局／遊戲</strong>命中並顯示 Bubble 後的冷卻秒數。若桌面端有傳入覆寫值，將以桌面端設定優先。</td></tr>
+            <tr><td><code>ai_quiet_cooldown_sec</code></td><td>60（0–600）</td><td>無冷卻（立即重試）</td><td>本機回報 <code>REACT</code>，但雲端／本機反應模型判定 <code>ai_quiet</code>（未顯示 Bubble）時，將該次冷卻縮短至此秒數，避免未回應卻鎖死 10 分鐘。</td></tr>
+            <tr><td><code>video_cooldown_sec</code></td><td>300（0 / 30–3600）</td><td>跟隨 <code>react_cooldown_sec</code></td><td>Chrome / Edge 等 <strong>YouTube / Bilibili / Twitch 影片場景</strong>的獨立冷卻。與遊戲冷卻分開計算。</td></tr>
+            <tr><td><code>video_dwell_sec</code></td><td>20（5–120）</td><td>不適用</td><td>切換至新影片或 Shorts 後，須停留超過此秒數才會評估，減少快速滑動誤觸發。</td></tr>
+            <tr><td><code>non_game_cooldown_sec</code></td><td>0（0 / 30–3600）</td><td>跟隨內建預設</td><td>覆寫其他非遊戲場景冷卻（<code>shopping_compare</code> 180s、<code>reading_docs</code> 240s、<code>general_other</code> 240s、<code>chat_social</code> 420s）。</td></tr>
+            <tr><td><code>non_game_quiet_ttl_sec</code></td><td>120（0 / 15–1800）</td><td>停用</td><td>非遊戲畫面經本機 VLM 判定 <code>quiet</code> 後，暫時抑制同一標題畫面的重複掃描，避免每 3–4 秒重複推論。</td></tr>
+            <tr><td><code>min_cross_scene_gap_sec</code></td><td>25（5–180）</td><td>不適用</td><td>任意兩次主動反應之間的最短跨場景間隔（例如剛在遊戲觸發，切至 Chrome 至少需等待此秒數）。</td></tr>
+            <tr><td><code>max_stale_sec</code></td><td>12（4–30）</td><td>不適用</td><td>從擷取至推送的最長容許耗時；高解析度（1080p/2K）建議設為 <code>8–12</code> 秒，避免推論耗時導致事件被丟棄。</td></tr>
+            <tr><td><code>wow_death_cooldown_sec</code></td><td>300（0–3600）</td><td>關閉死亡提醒</td><td>WoW <code>player_death</code> 即時警報冷卻；另搭配 <code>_death_episode_active</code> 鎖定同一次死亡，跨 Alt-Tab 或墓地轉區必須偵測到復活（<code>is_dead=false</code>）才會解除。</td></tr>
+            <tr><td><code>wow_ot_cooldown_sec</code></td><td>600（0–3600）</td><td>關閉 OT 警報</td><td>WoW <code>ot_aggro</code> / <code>tank_lost_aggro</code> 防洗版冷卻，需同時滿足 <code>wow_ot_min_group</code> 人數門檻與有效目標條件。</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section class="manual-sec" id="manual-files">
+        <h3><span>4. 設定檔位置與優先序</span></h3>
+        <p>目前系統同時存在多個設定檔，且桌面端與除錯頁之間為<strong>單向同步</strong>（除錯頁不會回寫桌面端）：</p>
+        <table class="manual-tbl">
+          <thead>
+            <tr><th>檔案路徑</th><th>負責模組</th><th>關鍵欄位與優先序</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>GeminiPetWorkspace\stream_watcher_config.json</code></td><td>本頁「監測與冷卻」</td><td>解析度（<code>proactive_max_width/height</code>）、所有冷卻、<code>video_*</code>、<code>non_game_*</code>、<code>wow_*</code>、<code>max_stale_sec</code>。<strong>解析度以此檔優先</strong>。</td></tr>
+            <tr><td><code>%APPDATA%\gemini-pet-desktop\pet-desktop-config.json</code></td><td>桌面寵設定視窗</td><td><code>visionConfig</code>（<code>proactiveCooldownSec</code>、<code>proactiveSensitivity</code>、<code>resolution</code>、<code>reactionModel</code>）。<strong>冷卻與敏感度目前以此檔的 runtime override 優先</strong>。</td></tr>
+            <tr><td><code>GeminiPetWorkspace\vision_settings.yaml</code></td><td>Sidecar 核心預設</td><td>本機 VLM 模型名稱（如 <code>qwen3.5-pet:v2</code>）、擷取後端、預設壓縮品質與服務埠號。</td></tr>
+            <tr><td><code>GeminiPetWorkspace\vision-app-hints.json</code></td><td>應用程式提示規則</td><td>依程序名稱／路徑／標題注入專屬辨識重點（如《異環》、WoW Forever/Retail、YouTube）。</td></tr>
+            <tr><td><code>GeminiPetWorkspace\pet-style-prompt.json</code></td><td>廣東話口吻風格</td><td>定義回應語言規範、遊戲術語與補充提示詞。</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section class="manual-sec" id="manual-badges">
+        <h3><span>5. 觀察日誌狀態徽章與 Bubble 標籤</span></h3>
+        <table class="manual-tbl">
+          <thead>
+            <tr><th>徽章</th><th>意義</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><span class="badge b-react">PROACTIVE · REACT</span></td><td>本機 VLM（或 Bridge 即時觸發）判定值得回應且通過新鮮度檢查，已推送至桌面端佇列。<strong>不等同於已顯示 Bubble</strong>。</td></tr>
+            <tr><td><span class="badge b-quiet">PROACTIVE · QUIET</span></td><td>本機 VLM 判定無須回應，或推論逾時遭丟棄；非遊戲畫面將套用 <code>non_game_quiet_ttl_sec</code>。</td></tr>
+            <tr><td><span class="badge b-bubble-shown">💬 已顯示 BUBBLE</span></td><td>桌面端確實顯示了氣泡，徽章提示會附上反應模型與延遲毫秒，卡片下方綠框顯示實際文字。</td></tr>
+            <tr><td><span class="badge b-bubble-quiet">🤫 未顯示 BUBBLE (AI 靜音)</span></td><td>反應模型回傳 <code>should_react=false</code>，同時將本次冷卻縮短為 <code>ai_quiet_cooldown_sec</code>。</td></tr>
+            <tr><td><span class="badge b-bubble-skipped">⏭️ 未顯示 BUBBLE：原因</span></td><td>桌面端略過顯示，常見原因：<code>panel_open</code>、<code>busy</code>、<code>stale_client</code>、<code>duplicate</code>。</td></tr>
+            <tr><td><span class="badge b-bubble-error">⚠️ BUBBLE 失敗</span></td><td>呼叫 BFF 或本機模型時發生錯誤（如 <code>no_token</code> 或網路逾時）。</td></tr>
+            <tr><td><span class="badge b-bubble-pending">⏳ BUBBLE 待回報</span></td><td>已寫入推送佇列，但尚未收到桌面端回報（可能仍在處理中，或在佇列等待期間逾時遭丟棄）。</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section class="manual-sec" id="manual-faq">
+        <h3><span>6. 常見問題排錯（FAQ）</span></h3>
+        <ul>
+          <li><strong>為什麼玩遊戲很久都沒有 Bubble？</strong> 先於「觀察日誌」篩選 <code>REACT</code>：若顯示大量 <code>AI 靜音</code>，請調低 <code>ai_quiet_cooldown_sec</code>（如 45–60s）或調整桌面寵敏感度；若停在 <code>待回報</code>，請檢查 <code>max_stale_sec</code> 是否小於實際推論耗時（1080p 約 3–4s，建議設 8–12s）。</li>
+          <li><strong>為什麼 Chrome / YouTube 頻繁跳出反應？</strong> 影片場景使用獨立的 <code>video_cooldown_sec</code> 與 <code>video_dwell_sec</code>。將 <code>video_cooldown_sec</code> 設為 <code>0</code>（跟隨全局）或 <code>300–600</code> 秒，並確保 <code>non_game_quiet_ttl_sec</code> ≥ 120 秒即可大幅減少重複掃描。</li>
+          <li><strong>為什麼 WoW 死亡跑屍一直重複播報？</strong> 確認 <code>wow_death_cooldown_sec</code> 大於 0（建議 300s），並已重啟 Sidecar 載入 <code>_death_episode_active</code> 跨視窗鎖定邏輯。</li>
+          <li><strong>在「監測與冷卻」改了冷卻秒數，為何剩餘時間好像沒變？</strong> 檢查該欄位上方是否出現黃色覆寫提示——若桌面寵設定視窗有設定 <code>proactiveCooldownSec</code>，會優先覆蓋此處；請兩邊同步修改。</li>
+          <li><strong>遊戲時開啟主動陪伴出現掉幀怎麼辦？</strong> 將解析度降至 <code>540p</code> 或 <code>720p</code>、確認分析模式為 <code>single_pass</code>，並適當提高 <code>interval_sec</code>（5–8s）與 <code>react_cooldown_sec</code>（300–600s）。</li>
+        </ul>
+      </section>
+
+      <section class="manual-sec" id="manual-reload">
+        <h3><span>7. 生效與重啟指南</span></h3>
+        <ul>
+          <li><strong>修改冷卻／解析度／WoW ROI／Atlas／飛輪參數</strong>：點擊對應分頁的「儲存」按鈕即可<strong>即時熱生效</strong>，無須重啟。</li>
+          <li><strong>更新 Sidecar Python 程式碼或新版 <code>/debug</code> 頁面</strong>：重新啟動本機 Sidecar 行程（或重開桌面寵）。</li>
+          <li><strong>更新桌面端 Electron 主行程（<code>main.js</code> / <code>preload.js</code> / <code>screen-vision-service.js</code>）</strong>：重新啟動開發版，或重新打包 <code>.exe</code>。</li>
+          <li><strong>更新雲端 BFF（反應 Prompt / <code>desktop-adapter.js</code>）</strong>：須部署 <code>gemini-pet-bff</code> 至 Cloudflare Workers 後才會於線上版桌面寵生效。</li>
+        </ul>
+      </section>
+    </div>
+  </div>
+
+  <!-- TOAST STACK -->
+  <div id="toastStack" class="toast-stack" aria-label="系統通知"></div>
+
+  <!-- TEACHER HINT MODAL -->
+  <div class="modal-bg" id="teacherHintModal" role="dialog" aria-modal="true" aria-labelledby="teacherHintModalTitle">
+    <div class="modal modal-sm">
+      <div class="row row-between-lg">
+        <strong id="teacherHintModalTitle" class="heading-md">🤖 Teacher 人工補充提示</strong>
+        <button id="closeTeacherHintBtn" type="button" aria-label="關閉視窗">✕ 關閉</button>
+      </div>
+      <form id="teacherHintForm">
+        <p id="teacherHintModalDesc" class="meta" style="margin:0 0 8px;line-height:1.5;color:#cbd6ee;"></p>
+        <div class="field">
+          <label for="teacherHintInput">人工補充提示（選填）</label>
+          <textarea id="teacherHintInput" rows="3" placeholder="例如：目前操作角色為殘虹，正於幻境戰鬥中"></textarea>
+        </div>
+        <div class="row row-end">
+          <button id="cancelTeacherHintBtn" type="button">取消</button>
+          <button class="primary" type="submit">送交 Teacher</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- NEW GAME MODAL -->
+  <div class="modal-bg" id="newGameModal" role="dialog" aria-modal="true" aria-labelledby="newGameModalTitle">
+    <div class="modal modal-sm">
+      <div class="row row-between-lg">
+        <strong id="newGameModalTitle" class="heading-md">➕ 新增遊戲設定檔</strong>
+        <button id="closeNewGameBtn" type="button" aria-label="關閉視窗">✕ 關閉</button>
+      </div>
+      <form id="newGameForm" novalidate>
+        <div class="field">
+          <label for="ngNameInput">遊戲名稱 *</label>
+          <input type="text" id="ngNameInput" placeholder="例如：鳴潮 / 絕區零 / 原神" required />
+        </div>
+        <div class="field">
+          <label for="ngIdInput">簡短英文代碼 *</label>
+          <input type="text" id="ngIdInput" placeholder="例如：wuwa / zzz / genshin" required />
+        </div>
+        <div class="field">
+          <label for="ngProcInput">遊戲執行檔名稱（選填，多筆可用逗號分隔）</label>
+          <input type="text" id="ngProcInput" placeholder="例如：Client-Win64-Shipping.exe" />
+        </div>
+        <div id="ngErrorMsg" class="modal-err" role="alert" aria-live="assertive"></div>
+        <div class="row row-end">
+          <button id="cancelNewGameBtn" type="button">取消</button>
+          <button class="primary" type="submit">建立遊戲設定檔</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- CORRECTION MODAL -->
+  <div class="modal-bg" id="correctModal" role="dialog" aria-modal="true" aria-labelledby="correctModalTitle">
+    <div class="modal">
+      <div class="row row-between-lg">
+        <strong id="correctModalTitle" class="heading-md">✏️ 修正 WoW 畫面判讀 → 存為標準範例</strong>
+        <button id="closeModalBtn" type="button">✕ 關閉</button>
+      </div>
+      <div class="modal-grid">
+        <div>
+          <img id="modalFrameImg" alt="待修正的 WoW 畫面截圖" />
+          <div class="meta mt-sm" id="modalFrameMeta"></div>
+        </div>
+        <div>
+          <div class="field-row">
+            <div class="field">
+              <label>魔獸版本</label>
+              <select id="mWowVer">
+                <option value="forever">WoW Forever</option>
+                <option value="retail">WoW Retail</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>場景模式 (scene_mode)</label>
+              <select id="mSceneMode">
+                <option value="combat">combat (戰鬥中)</option>
+                <option value="dungeon_raid">dungeon_raid (副本/團本)</option>
+                <option value="city_idle">city_idle (主城掛機)</option>
+                <option value="open_world_travel">open_world_travel (野外/趕路)</option>
+                <option value="auction_house">auction_house (拍賣場)</option>
+                <option value="dead_ghost">dead_ghost (陣亡/靈魂)</option>
+                <option value="loot_roll">loot_roll (拾取/需求貪婪)</option>
+                <option value="menu_bag">menu_bag (介面/背包)</option>
+                <option value="loading_or_charselect">loading_or_charselect (載入/選角)</option>
+                <option value="other">other (其他)</option>
+              </select>
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label>區域名稱 (zone_name)</label>
+              <input type="text" id="mZoneName" placeholder="如 奧格瑪 / 黑翼之巢（無法辨識請留空）" />
+            </div>
+            <div class="field">
+              <label>隊伍模式 (group_mode)</label>
+              <select id="mGroupMode">
+                <option value="solo">solo (單人)</option>
+                <option value="party_5">party_5 (5人隊伍)</option>
+                <option value="raid">raid (團隊)</option>
+                <option value="unknown">unknown</option>
+              </select>
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label>操作角色名 (player_self.name)</label>
+              <input type="text" id="mPlayerName" placeholder="僅填寫玩家角色名稱（無法辨識請留空）" />
+            </div>
+            <div class="field">
+              <label>角色狀態 (player_self.status)</label>
+              <select id="mPlayerStatus">
+                <option value="normal">normal</option>
+                <option value="low_hp">low_hp (殘血)</option>
+                <option value="casting">casting (施法中)</option>
+                <option value="dead_ghost">dead_ghost (靈魂)</option>
+                <option value="drinking_eating">drinking_eating (飲水)</option>
+                <option value="mounted">mounted (騎乘)</option>
+                <option value="afk_idle">afk_idle (掛機)</option>
+                <option value="unknown">unknown</option>
+              </select>
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label>操作角色血量 % (-1=未知)</label>
+              <input type="number" id="mPlayerHp" min="-1" max="100" value="-1" />
+            </div>
+            <div class="field">
+              <label>操作角色資源/魔力 % (-1=未知)</label>
+              <input type="number" id="mPlayerRes" min="-1" max="100" value="-1" />
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label>目標名稱 (target_entity.name)</label>
+              <input type="text" id="mTargetName" placeholder="敵人/Boss/NPC 名（無目標留空）" />
+            </div>
+            <div class="field">
+              <label>目標類型 (target_entity.kind)</label>
+              <select id="mTargetKind">
+                <option value="none">none (無目標)</option>
+                <option value="boss">boss</option>
+                <option value="elite">elite (精英)</option>
+                <option value="rare">rare (稀有)</option>
+                <option value="mob">mob (小怪)</option>
+                <option value="friendly_npc">friendly_npc (友善NPC)</option>
+                <option value="player">player (其他玩家)</option>
+              </select>
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label>目標血量 % (-1=未知)</label>
+              <input type="number" id="mTargetHp" min="-1" max="100" value="-1" />
+            </div>
+            <div class="field">
+              <label>心情建議 (mood_hint)</label>
+              <select id="mMoodHint">
+                <option value="idle">idle</option>
+                <option value="happy">happy</option>
+                <option value="caring">caring</option>
+                <option value="thinking">thinking</option>
+                <option value="excited">excited</option>
+                <option value="surprised">surprised</option>
+                <option value="teasing">teasing</option>
+              </select>
+            </div>
+          </div>
+          <div class="field">
+            <label>重點事件 (highlight_event)</label>
+            <input type="text" id="mHighlight" placeholder="如：DPS 第 1、掉落紫裝、殘血危險" />
+          </div>
+          <div class="field">
+            <label>標準繁中摘要 (summary)</label>
+            <textarea id="mSummary" rows="3" placeholder="準確簡潔的繁體中文摘要（僅記錄畫面可見事實）"></textarea>
+          </div>
+          <div class="field">
+            <label><input type="checkbox" id="mPinned" checked /> 📌 釘選為優先 Few-Shot 範例（推論時自動注入供模型參考）</label>
+          </div>
+          <div class="row" style="justify-content:flex-end;margin-top:8px;">
+            <span class="meta" id="modalSaveMsg" style="margin-right:auto;color:#7ef5b5;"></span>
+            <button class="primary" id="saveSampleBtn" type="button">💾 存為 WoW 標準範例</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+/*__DEBUG_JS__*/
+  </script>
+</body>
+</html>

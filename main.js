@@ -1,7 +1,7 @@
 const { app, BrowserWindow, ipcMain, Menu, powerMonitor, screen, shell, Tray, nativeImage } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
-const { buildSettingsHtml } = require('./settings-ui');
+const { SHARED_DIALOG_CSS, buildSettingsHtml } = require('./settings-ui');
 const { createWhatsAppService } = require('./whatsapp-service');
 const { createScreenVisionService } = require('./screen-vision-service');
 const { createLocalActionsService } = require('./local-actions-service');
@@ -322,118 +322,77 @@ function buildSetupHtml(currentUrl = '', hasSavedSecret = false) {
   <meta charset="UTF-8" />
   <title>Gemini 桌寵連線設定</title>
   <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    html, body {
-      width: 100%;
-      height: 100%;
-      background: transparent;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      color: #e6e8f0;
-      overflow: hidden;
-      user-select: none;
-    }
-    .setup-card {
-      width: 100%;
-      height: 100%;
-      background: linear-gradient(180deg, #171b2e 0%, #101322 100%);
-      border: 1px solid #384166;
-      border-radius: 18px;
+${SHARED_DIALOG_CSS}
+    .card {
       padding: 20px;
-      display: flex;
-      flex-direction: column;
       justify-content: space-between;
-      -webkit-app-region: drag;
-      box-shadow: 0 14px 34px rgba(0, 0, 0, 0.55);
     }
-    .no-drag { -webkit-app-region: no-drag; }
     .header-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
-    }
-    h2 {
-      font-size: 16px;
-      font-weight: 700;
-      color: #fff;
+      gap: var(--gp-sp-2);
     }
     .desc {
-      font-size: 12px;
-      color: #9aa3bd;
+      font-size: var(--gp-fs-sm);
+      color: var(--gp-text-muted);
       line-height: 1.5;
-      margin-top: 8px;
+      margin-top: var(--gp-sp-2);
     }
     .field-wrap {
-      margin-top: 12px;
+      margin-top: var(--gp-sp-3);
       display: flex;
       flex-direction: column;
       gap: 6px;
     }
     label {
-      font-size: 12px;
-      color: #cfd5e6;
+      font-size: var(--gp-fs-sm);
+      color: var(--gp-text-secondary);
       font-weight: 600;
     }
     input {
       width: 100%;
-      background: #0b0e19;
-      color: #fff;
-      border: 1px solid #323b5e;
-      border-radius: 10px;
-      padding: 10px 12px;
-      font-size: 13px;
-      outline: none;
+      background: var(--gp-bg-input);
+      color: var(--gp-text-primary);
+      border: 1px solid var(--gp-border-default);
+      border-radius: var(--gp-r-md);
+      padding: 10px var(--gp-sp-3);
+      font-size: var(--gp-fs-base);
+      transition: border-color 0.16s var(--gp-ease);
     }
-    input:focus { border-color: #7c6ff7; }
+    input:focus { border-color: var(--gp-border-focus); }
     .err {
-      font-size: 11.5px;
-      color: #ff7675;
+      font-size: var(--gp-fs-xs);
+      color: var(--gp-danger);
       min-height: 16px;
     }
     .actions {
       display: flex;
       justify-content: flex-end;
-      gap: 8px;
+      gap: var(--gp-sp-2);
     }
-    button {
-      border-radius: 10px;
-      padding: 8px 14px;
-      font-size: 13px;
-      font-weight: 600;
-      cursor: pointer;
-      border: 1px solid #323952;
-      background: #23283a;
-      color: #cfd5e6;
-    }
-    button:hover { border-color: #6c5ce7; color: #fff; }
-    button.primary {
-      background: #6c5ce7;
-      border-color: #6c5ce7;
-      color: #fff;
-    }
-    button.primary:hover { background: #7c6ff7; }
   </style>
 </head>
 <body>
-  <div class="setup-card">
-    <div>
-      <div class="header-row">
-        <h2>🐱 Gemini 桌寵 · 首次連線設定</h2>
-      </div>
-      <p class="desc">請輸入你的 Cloudflare Workers 部署網址。此設定僅儲存於你電腦本機的 AppData 目錄，不會寫入專案或上傳至 GitHub。</p>
-      <div class="field-wrap no-drag">
+  <div class="card">
+    <div class="header-row" style="flex-shrink:0;">
+      <h2>🐱 Gemini 桌寵 · 首次連線設定</h2>
+    </div>
+    <div class="dialog-scroll no-drag" style="margin-top:var(--gp-sp-2);">
+      <p class="desc" style="margin-top:0;">請輸入你的 Cloudflare Workers 部署網址。此設定僅儲存於你電腦本機的 AppData 目錄，不會寫入專案或上傳至 GitHub。</p>
+      <div class="field-wrap">
         <label for="urlInput">Cloudflare Workers 網址</label>
         <input id="urlInput" type="url" placeholder="https://gemini-pet-bff.你的子網域.workers.dev" value="${displayUrl.replace(/"/g, '&quot;')}" autofocus />
       </div>
-      <div class="field-wrap no-drag">
+      <div class="field-wrap">
         <label for="secretInput">DESKTOP_IPC_SECRET（桌面端專屬驗證碼）</label>
         <input id="secretInput" type="password" placeholder="${secretHint.replace(/"/g, '&quot;')}" />
-        <div class="err" id="errMsg"></div>
+        <div class="err" id="errMsg" role="alert" aria-live="assertive"></div>
       </div>
     </div>
-    <div class="actions no-drag">
-      <button type="button" id="quitBtn">結束</button>
-      <button type="button" class="primary" id="saveBtn">儲存並啟動桌寵</button>
+    <div class="actions no-drag" style="flex-shrink:0;padding-top:var(--gp-sp-2);">
+      <button type="button" class="btn-secondary" id="quitBtn">結束</button>
+      <button type="button" class="btn-primary" id="saveBtn">儲存並啟動桌寵</button>
     </div>
   </div>
   <script>
