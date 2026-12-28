@@ -7,6 +7,10 @@
   "scripts": {
     "start": "electron .",
     "dev": "electron .",
+    "check:js": "node scripts/check-js.mjs",
+    "check:contracts": "node scripts/check-contracts.mjs",
+    "check:sidecar": "node scripts/check-sidecar.mjs",
+    "check": "node scripts/check-js.mjs && node scripts/check-contracts.mjs && node scripts/check-sidecar.mjs",
     "build:win": "electron-builder --win",
     "dist": "electron-builder --win",
     "install:wow-addon": "powershell -NoProfile -ExecutionPolicy Bypass -File wow-addon/install-wow-addon.ps1"

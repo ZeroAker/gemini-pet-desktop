@@ -1,0 +1,37 @@
+{
+  "protect-sensitive-files": {
+    "PreToolUse": [
+      {
+        "matcher": "read_file|edit_file|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node hooks/guard-sensitive.mjs",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "auto-verify-on-stop": {
+    "PostToolUse": [
+      {
+        "matcher": "edit_file|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node hooks/mark-dirty.mjs",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node hooks/verify-on-stop.mjs",
+        "timeout": 45
+      }
+    ]
+  }
+}
