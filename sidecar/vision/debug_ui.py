@@ -94,32 +94,89 @@ DEBUG_HTML = """<!DOCTYPE html>
     .sample-card { background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.1); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
     .sample-card img { width: 100%; border-radius: 8px; border: 1px solid rgba(255,255,255,0.12); max-height: 220px; object-fit: contain; background: #080b12; }
     .sample-json { font-size: 11px; font-family: ui-monospace, Consolas, monospace; color: #b7c8eb; background: rgba(0,0,0,0.28); padding: 8px; border-radius: 8px; max-height: 150px; overflow: auto; white-space: pre-wrap; margin: 0; }
+
+    /* Refined Header, Quick Bar, Config Groups & Manual */
+    .hdr-pills { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+    .hpill { font-size: 11px; padding: 2px 9px; border-radius: 999px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); color: #cfd9f2; font-family: ui-monospace, Consolas, monospace; }
+    .hpill.ok { border-color: rgba(46,204,113,0.45); color: #8af5a7; background: rgba(46,204,113,0.1); }
+    .hpill.warn { border-color: rgba(245,190,65,0.45); color: #ffd76a; background: rgba(245,190,65,0.1); }
+    .hpill.err { border-color: rgba(231,76,60,0.45); color: #ff9c9c; background: rgba(231,76,60,0.12); }
+    .quick-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; background: rgba(255,255,255,0.035); border: 1px solid rgba(255,255,255,0.09); border-radius: 11px; padding: 8px 12px; margin-bottom: 10px; }
+    .quick-bar .q-left { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+    .quick-bar .q-right { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+    .grid-stream { display: grid; grid-template-columns: minmax(400px, 500px) 1fr; gap: 16px; align-items: start; }
+    @media (max-width: 1040px) { .grid-stream { grid-template-columns: 1fr; } }
+    .stream-sticky { position: sticky; top: 12px; }
+    .cfg-group { background: rgba(255,255,255,0.025); border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; }
+    .cfg-group-title { font-size: 12px; font-weight: 700; color: #b8ceff; margin: 0 0 8px; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .preset-bar { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+    .preset-btn { font-size: 11.5px; padding: 4px 10px; background: rgba(124,111,247,0.14); border-color: rgba(124,111,247,0.42); color: #dfd9ff; }
+    .preset-btn:hover { background: rgba(124,111,247,0.28); }
+    .legacy-dim { opacity: 0.52; transition: opacity 0.18s; }
+    .legacy-dim:hover { opacity: 0.92; }
+    .ov-note { font-size: 11px; color: #ffd76a; background: rgba(245,190,65,0.1); border-left: 2px solid #f5be41; padding: 4px 8px; border-radius: 4px; margin: 4px 0 8px; display: none; }
+    .save-bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; position: sticky; bottom: 0; background: rgba(15,19,32,0.95); padding: 10px 4px 2px; border-top: 1px solid rgba(255,255,255,0.08); margin-top: 6px; }
+    .manual-wrap { max-width: 1120px; display: flex; flex-direction: column; gap: 12px; }
+    .manual-top { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; justify-content: space-between; }
+    .manual-nav { display: flex; gap: 6px; flex-wrap: wrap; }
+    .manual-nav a { color: #b9d1ff; font-size: 12px; text-decoration: none; padding: 4px 10px; border-radius: 999px; background: rgba(116,185,255,0.1); border: 1px solid rgba(116,185,255,0.28); }
+    .manual-nav a:hover { background: rgba(116,185,255,0.22); }
+    .manual-sec { background: rgba(255,255,255,0.035); border: 1px solid rgba(255,255,255,0.09); border-radius: 12px; padding: 14px 16px; }
+    .manual-sec h3 { margin: 0 0 10px; font-size: 15px; color: #e2ebff; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .manual-sec p, .manual-sec li { font-size: 13px; line-height: 1.6; color: #cbd6ee; }
+    .manual-sec ul, .manual-sec ol { margin: 6px 0; padding-left: 20px; }
+    .manual-flow { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
+    .m-node { font-size: 12px; padding: 6px 10px; border-radius: 8px; background: rgba(116,185,255,0.12); border: 1px solid rgba(116,185,255,0.3); color: #e8f1ff; font-weight: 600; }
+    .m-arrow { color: #7e8fb3; font-weight: 700; }
+    .manual-tbl { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-top: 6px; }
+    .manual-tbl th, .manual-tbl td { border: 1px solid rgba(255,255,255,0.09); padding: 7px 9px; text-align: left; vertical-align: top; }
+    .manual-tbl th { background: rgba(255,255,255,0.06); color: #dce7ff; font-weight: 600; }
+    .manual-tbl td { color: #c7d3ec; }
+    .manual-tbl code { font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; background: rgba(0,0,0,0.32); padding: 1px 5px; border-radius: 4px; color: #9ee6c2; }
+    .manual-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; margin-top: 8px; }
+    .manual-mini { background: rgba(0,0,0,0.2); border: 1px solid rgba(255,255,255,0.08); border-radius: 9px; padding: 10px 12px; }
+    .manual-mini strong { font-size: 13px; color: #e8f0ff; }
+    .tab-btn.manual-tab { border-color: rgba(162,155,254,0.35); color: #d6d2ff; }
+    .tab-btn.manual-tab.active { background: rgba(162,155,254,0.24); border-color: rgba(162,155,254,0.7); color: #fff; }
   </style>
 </head>
 <body>
   <div class="top">
     <div>
-      <div class="title">👁️ Local GPU Vision Workbench — 多遊戲視覺認知 & 訓練工作台</div>
-      <div class="meta" id="statusLine">載入狀態中...</div>
+      <div class="title">👁️ Local GPU Vision Workbench — 多遊戲視覺認知與訓練工作台</div>
+      <div class="hdr-pills" id="hdrPills"></div>
+      <div class="meta" id="statusLine" style="margin-top:4px;font-size:11px;opacity:0.78;">載入狀態中...</div>
     </div>
     <div class="actions">
       <label class="meta"><input type="checkbox" id="previewChk" /> 顯示最新一幀（純 RAM）</label>
       <label class="meta"><input type="checkbox" id="autoChk" checked /> 每 2 秒自動刷新</label>
-      <button id="refreshBtn">立即刷新</button>
-      <button id="clearBtn">清空紀錄</button>
+      <button id="refreshBtn" type="button">🔄 立即刷新</button>
+      <button id="clearBtn" type="button">🗑️ 清空紀錄</button>
+      <button type="button" onclick="switchDebugTab('manual')" title="開啟使用手冊與參數說明">📖 使用手冊</button>
     </div>
   </div>
 
   <div class="tabs">
-    <button class="tab-btn active" data-tab="logs">📋 即時觀察日誌</button>
-    <button class="tab-btn" data-tab="stream">📡 串流快篩監控 (Stage 1→2)</button>
-    <button class="tab-btn" data-tab="game-atlas">🎮 遊戲圖鑑 & 物件認知 (Atlas)</button>
-    <button class="tab-btn" data-tab="wow-cal">🔌 WoW Bridge & ROI 校準</button>
-    <button class="tab-btn" data-tab="wow-samples">📚 多遊戲範例庫 & 訓練飛輪 (Stage B)</button>
+    <button class="tab-btn active" data-tab="logs">📋 觀察日誌</button>
+    <button class="tab-btn" data-tab="stream">⚙️ 監測與冷卻</button>
+    <button class="tab-btn" data-tab="game-atlas">🎮 遊戲圖鑑 (Atlas)</button>
+    <button class="tab-btn" data-tab="wow-cal">🔌 WoW Bridge & ROI</button>
+    <button class="tab-btn" data-tab="wow-samples">📚 範例庫與飛輪</button>
+    <button class="tab-btn manual-tab" data-tab="manual">📖 使用手冊</button>
   </div>
 
   <!-- TAB 1: LOGS -->
   <div class="tab-pane active" id="tab-logs">
+    <div class="quick-bar" id="logsQuickBar">
+      <div class="q-left" id="logsQuickChips">
+        <span class="hpill">載入即時冷卻狀態中...</span>
+      </div>
+      <div class="q-right">
+        <button type="button" id="logsQuickToggleBtn" onclick="toggleStreamRuntimeQuick()">⏸️ 暫停／啟動</button>
+        <button type="button" id="logsQuickTestBtn" onclick="runQuickTestOnce()">⚡ 立即試跑</button>
+        <button type="button" class="primary" onclick="switchDebugTab('stream')">⚙️ 調整冷卻</button>
+      </div>
+    </div>
     <div class="filter-bar" id="logFilterBar" style="margin-bottom:6px;">
       <span class="meta" style="align-self:center;">類型：</span>
       <button type="button" class="filter-btn active" data-filter="all">全部 <span id="cntAll"></span></button>
@@ -144,113 +201,176 @@ DEBUG_HTML = """<!DOCTYPE html>
     <div class="list" id="logList"><div class="empty">尚無觀察紀錄，待桌寵主動掃描一次或點擊「測試辨識畫面」後顯示。</div></div>
   </div>
 
-  <!-- TAB 1.5: STREAM WATCHER & LIVE STREAM COMPANION -->
+  <!-- TAB 1.5: STREAM WATCHER & COOLDOWN SETTINGS -->
   <div class="tab-pane" id="tab-stream">
-    <div class="grid-2">
+    <div class="grid-stream">
       <div class="panel">
-        <h3>📡 標準主動陪伴引擎設定（低耗精準 · Gemini 反應）</h3>
-        <div class="meta" id="streamCfgPath" style="margin-bottom:10px;word-break:break-all;"></div>
-        <div class="field"><label><input type="checkbox" id="stEnabledChk" checked /> 啟用標準主動監測（已整合 OS 雜訊過濾＋切視窗防抖＋新鮮度保護）</label></div>
-        <div class="field">
-          <label for="stPipelineModeSel">分析模式（低耗 vs 舊版兩段式）</label>
-          <select id="stPipelineModeSel">
-            <option value="single_pass" selected>⚡ 單次極速直讀（推薦：資源減半、反應快 2–3 倍）</option>
-            <option value="two_stage">🎞️ 兩段式（Stage 1 快篩 → Stage 2 精讀）</option>
-          </select>
+        <div class="row" style="justify-content:space-between;margin-bottom:6px;">
+          <h3 style="margin:0;">⚙️ 主動監測與冷卻設定</h3>
+          <button type="button" onclick="switchDebugTab('manual', 'manual-cooldowns')" style="font-size:11px;padding:3px 8px;">📖 參數說明</button>
         </div>
-        <div class="field">
-          <label for="stProactiveResSel">主動陪伴分析解析度（清晰度 vs 速度）</label>
-          <select id="stProactiveResSel">
-            <option value="0x0">🔄 跟隨桌寵設定 / vision_settings.yaml（預設）</option>
-            <option value="960x540">540p（960×540 · 最快／省 GPU，適合遊戲）</option>
-            <option value="1280x720">720p（1280×720 · 均衡推薦）</option>
-            <option value="1600x900">900p（1600×900 · 清晰細字）</option>
-            <option value="1920x1080">1080p（1920×1080 · 高清文字）</option>
-            <option value="2560x1440">2K（2560×1440 · 極清，推論較慢）</option>
-            <option value="3840x2160">4K（3840×2160 · 原生，最慢）</option>
-          </select>
+        <div class="meta" id="streamCfgPath" style="margin-bottom:8px;word-break:break-all;font-size:11px;"></div>
+
+        <div class="preset-bar">
+          <span class="meta" style="align-self:center;">快捷預設：</span>
+          <button type="button" class="preset-btn" onclick="applyStreamPreset('game_quiet')">🎮 遊戲低干擾</button>
+          <button type="button" class="preset-btn" onclick="applyStreamPreset('balanced')">⚖️ 均衡日常</button>
+          <button type="button" class="preset-btn" onclick="applyStreamPreset('active')">💬 積極互動</button>
+          <button type="button" class="preset-btn" onclick="applyStreamPreset('focus')">🤫 安靜專注</button>
         </div>
-        <div class="field">
-          <label>兩段式 Stage 1 快篩畫面模式</label>
-          <div style="display:flex;gap:8px;margin-top:4px;flex-wrap:wrap;">
-            <button type="button" class="slot-btn" id="stModeSingleBtn" style="border-color:#74b9ff;">🖼️ 單張低清 (640×360 · 最快)</button>
-            <button type="button" class="slot-btn" id="stModeStripBtn" style="border-color:#50e678;">🎞️ 3 幀動態條 (T-6s/T-3s/NOW)</button>
+
+        <div class="cfg-group">
+          <div class="cfg-group-title"><span>1. 引擎與畫質</span><span class="meta">熱重載</span></div>
+          <div class="field"><label><input type="checkbox" id="stEnabledChk" checked /> 啟用標準主動監測（整合 OS 雜訊過濾、視窗切換防抖與新鮮度保護）</label></div>
+          <div class="field"><label><input type="checkbox" id="stWowOnlyChk" /> 僅於魔獸世界前景時執行監測 (WoW Only)</label></div>
+          <div class="field-row">
+            <div class="field">
+              <label for="stPipelineModeSel">分析模式</label>
+              <select id="stPipelineModeSel">
+                <option value="single_pass" selected>⚡ 單次直讀（推薦）</option>
+                <option value="two_stage">🎞️ 兩段式（Stage 1→2）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="stProactiveResSel">分析解析度（清晰 vs 速度）</label>
+              <select id="stProactiveResSel">
+                <option value="0x0">🔄 跟隨桌寵設定（預設）</option>
+                <option value="960x540">540p（960×540 · 最快）</option>
+                <option value="1280x720">720p（1280×720 · 均衡）</option>
+                <option value="1600x900">900p（1600×900 · 清晰）</option>
+                <option value="1920x1080">1080p（1920×1080 · 高清）</option>
+                <option value="2560x1440">2K（2560×1440 · 極清）</option>
+                <option value="3840x2160">4K（3840×2160 · 原生）</option>
+              </select>
+            </div>
+          </div>
+          <div id="legacyTwoStageBlock" class="legacy-dim" style="margin-top:4px;padding-top:6px;border-top:1px dashed rgba(255,255,255,0.1);">
+            <div class="field">
+              <label>兩段式 Stage 1 快篩畫面模式（單次直讀模式下不適用）</label>
+              <div style="display:flex;gap:8px;margin-top:3px;flex-wrap:wrap;">
+                <button type="button" class="slot-btn" id="stModeSingleBtn" style="border-color:#74b9ff;font-size:11px;">🖼️ 單張低清 (640×360)</button>
+                <button type="button" class="slot-btn" id="stModeStripBtn" style="border-color:#50e678;font-size:11px;">🎞️ 3 幀動態條 (T-6/T-3/NOW)</button>
+              </div>
+            </div>
+            <div class="field" style="margin-bottom:0;">
+              <label for="stHiresSourceSel">Stage 2 精讀畫面來源（僅兩段式）</label>
+              <select id="stHiresSourceSel">
+                <option value="trigger_frame">⚡ 觸發當下 RAM 原幀（推薦）</option>
+                <option value="fresh_capture">📸 觸發後即時重新擷取</option>
+              </select>
+            </div>
           </div>
         </div>
-        <div class="field-row">
-          <div class="field">
-            <label for="stIntervalInput">掃描頻率（秒，預設 4）</label>
-            <input type="number" id="stIntervalInput" min="1.5" max="30" step="0.5" value="4" />
+
+        <div class="cfg-group">
+          <div class="cfg-group-title"><span>2. 通用／遊戲冷卻與防抖</span><span class="meta">單位：秒</span></div>
+          <div class="ov-note" id="stCooldownOvNote"></div>
+          <div class="field-row">
+            <div class="field">
+              <label for="stCooldownInput">命中後反應冷卻（全局／遊戲，15–600）</label>
+              <input type="number" id="stCooldownInput" min="15" max="600" step="5" value="120" />
+            </div>
+            <div class="field">
+              <label for="stAiQuietCooldownInput">AI 靜音短冷卻（0=無冷卻，0–600）</label>
+              <input type="number" id="stAiQuietCooldownInput" min="0" max="600" step="10" value="60" />
+            </div>
           </div>
-          <div class="field">
-            <label for="stCooldownInput">命中後反應冷卻（秒）</label>
-            <input type="number" id="stCooldownInput" min="15" max="600" step="5" value="120" />
+          <div class="field-row">
+            <div class="field">
+              <label for="stIntervalInput">掃描頻率（1.5–30）</label>
+              <input type="number" id="stIntervalInput" min="1.5" max="30" step="0.5" value="4" />
+            </div>
+            <div class="field">
+              <label for="stSettleInput">切視窗穩定等待（0.4–5）</label>
+              <input type="number" id="stSettleInput" min="0.4" max="5" step="0.2" value="1.8" />
+            </div>
           </div>
-        </div>
-        <div class="field-row">
-          <div class="field">
-            <label for="stSettleInput">切視窗穩定等待（秒）</label>
-            <input type="number" id="stSettleInput" min="0.4" max="5" step="0.2" value="1.8" />
+          <div class="field-row">
+            <div class="field">
+              <label for="stMaxStaleInput">畫面過期上限（4–30）</label>
+              <input type="number" id="stMaxStaleInput" min="4" max="30" step="1" value="12" />
+            </div>
+            <div class="field">
+              <label for="stGlobalDiffInput">全畫面變動門檻 (Diff)</label>
+              <input type="number" id="stGlobalDiffInput" min="0.3" max="20" step="0.2" value="2.2" />
+            </div>
           </div>
-          <div class="field">
-            <label for="stMaxStaleInput">畫面過期上限（秒）</label>
-            <input type="number" id="stMaxStaleInput" min="4" max="30" step="1" value="12" />
-          </div>
-        </div>
-        <div class="field-row">
-          <div class="field">
-            <label for="stGlobalDiffInput">全畫面變動門檻 (Diff)</label>
-            <input type="number" id="stGlobalDiffInput" min="0.3" max="20" step="0.2" value="2.2" />
-          </div>
-          <div class="field">
+          <div class="field" style="margin-bottom:0;">
             <label for="stRoiDiffInput">WoW ROI 局部變動門檻</label>
             <input type="number" id="stRoiDiffInput" min="0.5" max="25" step="0.2" value="2.6" />
           </div>
         </div>
-        <div class="field-row">
-          <div class="field">
-            <label for="stAiQuietCooldownInput">AI 靜音短冷卻（秒，0=無冷卻）</label>
-            <input type="number" id="stAiQuietCooldownInput" min="0" max="600" step="10" value="60" />
+
+        <div class="cfg-group">
+          <div class="cfg-group-title"><span>3. 非遊戲／瀏覽器防洗版冷卻</span><span class="meta">Chrome / YouTube 等</span></div>
+          <div class="field-row">
+            <div class="field">
+              <label for="stVideoCooldownInput">影片／YouTube 冷卻（0=跟隨全局）</label>
+              <input type="number" id="stVideoCooldownInput" min="0" max="3600" step="30" value="300" />
+            </div>
+            <div class="field">
+              <label for="stVideoDwellInput">影片停留觸發秒數（5–120）</label>
+              <input type="number" id="stVideoDwellInput" min="5" max="120" step="5" value="20" />
+            </div>
           </div>
+          <div class="field-row">
+            <div class="field">
+              <label for="stNonGameCooldownInput">其他非遊戲冷卻（0=內建預設）</label>
+              <input type="number" id="stNonGameCooldownInput" min="0" max="3600" step="30" value="0" />
+            </div>
+            <div class="field">
+              <label for="stNonGameQuietTtlInput">本地 quiet 防重掃 TTL（0=關閉）</label>
+              <input type="number" id="stNonGameQuietTtlInput" min="0" max="1800" step="15" value="120" />
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label for="stCrossSceneGapInput">跨場景最短間隔（5–180）</label>
+              <input type="number" id="stCrossSceneGapInput" min="5" max="180" step="5" value="25" />
+            </div>
+            <div class="field">
+              <label for="stNonGameOcrIntervalInput">報錯 OCR 掃描間隔（1.5–30）</label>
+              <input type="number" id="stNonGameOcrIntervalInput" min="1.5" max="30" step="0.5" value="4" />
+            </div>
+          </div>
+          <div class="field" style="margin-bottom:0;"><label><input type="checkbox" id="stNonGameOcrChk" checked /> 啟用非遊戲報錯 OCR 快速通道（Terminal / IDE）</label></div>
+        </div>
+
+        <div class="cfg-group" style="margin-bottom:6px;">
+          <div class="cfg-group-title"><span>4. 魔獸世界專屬警報門檻</span><span class="meta">Bridge 即時偵測</span></div>
           <div class="field">
             <label for="stWowDeathCooldownInput">WoW 死亡／跑屍冷卻（秒，0=關閉）</label>
             <input type="number" id="stWowDeathCooldownInput" min="0" max="3600" step="30" value="300" />
           </div>
-        </div>
-        <div class="field-row">
-          <div class="field">
-            <label for="stWowOtCooldownInput">WoW OT 播報冷卻（秒，0=關閉）</label>
-            <input type="number" id="stWowOtCooldownInput" min="0" max="3600" step="30" value="600" />
+          <div class="field-row" style="margin-bottom:0;">
+            <div class="field" style="margin-bottom:0;">
+              <label for="stWowOtCooldownInput">WoW OT 播報冷卻（秒，0=關閉）</label>
+              <input type="number" id="stWowOtCooldownInput" min="0" max="3600" step="30" value="600" />
+            </div>
+            <div class="field" style="margin-bottom:0;">
+              <label for="stWowOtMinGroupInput">WoW OT 最少隊伍人數（2–40）</label>
+              <input type="number" id="stWowOtMinGroupInput" min="2" max="40" step="1" value="3" />
+            </div>
           </div>
-          <div class="field">
-            <label for="stWowOtMinGroupInput">WoW OT 最少隊伍人數（2–40）</label>
-            <input type="number" id="stWowOtMinGroupInput" min="2" max="40" step="1" value="3" />
-          </div>
         </div>
-        <div class="field">
-          <label for="stHiresSourceSel">Stage 2 精讀畫面來源（僅兩段式）</label>
-          <select id="stHiresSourceSel">
-            <option value="trigger_frame">⚡ 觸發當下 RAM 原幀（零錯過瞬閃彈窗 · 推薦）</option>
-            <option value="fresh_capture">📸 觸發後即時重新擷取最新畫面</option>
-          </select>
-        </div>
-        <div class="field"><label><input type="checkbox" id="stWowOnlyChk" /> 僅於魔獸世界前景時執行監測 (WoW Only)</label></div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
+
+        <div class="save-bar">
           <button class="primary" id="saveStreamCfgBtn" type="button">💾 儲存監測設定</button>
           <button id="toggleStreamRunBtn" type="button">▶️ 啟動／暫停背景監測</button>
+          <span class="status-toast" id="streamStatusMsg" style="margin-top:0;"></span>
         </div>
-        <div class="status-toast" id="streamStatusMsg"></div>
       </div>
 
-      <div class="panel">
+      <div class="panel stream-sticky">
         <div class="row" style="justify-content:space-between;margin-bottom:10px;">
           <strong style="font-size:14px;">💓 即時心跳與最新分析畫面預覽</strong>
           <div class="row" style="margin:0;">
             <button id="testScoutOnceBtn" type="button">⚡ 立即試跑一次</button>
-            <button id="testFullCascadeBtn" type="button">🔥 強制跑兩段式精讀</button>
+            <button id="testFullCascadeBtn" type="button">🔥 強制完整精讀</button>
           </div>
         </div>
-        <div class="wow-chips" id="streamMetricChips" style="margin-bottom:10px;"></div>
+        <div class="wow-chips" id="streamMetricChips" style="margin-bottom:8px;"></div>
+        <div class="wow-chips" id="streamCooldownChips" style="margin-bottom:10px;"></div>
         <div class="ev" id="streamLastScoutBox">尚未執行分析。</div>
         <div style="margin-top:10px;">
           <div class="meta" style="margin-bottom:6px;">🎞️ 最新一次送入 VLM 的畫面：</div>
@@ -563,6 +683,155 @@ DEBUG_HTML = """<!DOCTYPE html>
     </div>
   </div>
 
+  <!-- TAB 5: MANUAL PAGE -->
+  <div class="tab-pane" id="tab-manual">
+    <div class="manual-wrap">
+      <div class="panel manual-top">
+        <div>
+          <strong style="font-size:16px;">📖 Local GPU Vision Workbench 使用手冊</strong>
+          <div class="meta" style="margin-top:3px;">系統流程、冷卻參數、設定優先序、狀態標籤與常見問題排錯</div>
+        </div>
+        <input type="text" id="manualSearchInput" placeholder="🔎 搜尋關鍵字（例如：video、ai_quiet、Atlas、優先序）" style="min-width:290px;max-width:100%;" oninput="filterManualSections()" />
+      </div>
+
+      <div class="manual-nav">
+        <a href="#manual-arch">1. 系統流程</a>
+        <a href="#manual-tabs">2. 分頁功能</a>
+        <a href="#manual-cooldowns">3. 冷卻與防重</a>
+        <a href="#manual-files">4. 設定檔優先序</a>
+        <a href="#manual-badges">5. 徽章與標籤</a>
+        <a href="#manual-faq">6. 常見問題</a>
+        <a href="#manual-reload">7. 生效與重啟</a>
+      </div>
+
+      <section class="manual-sec" id="manual-arch">
+        <h3><span>1. 系統總覽與資料流</span><button type="button" onclick="switchDebugTab('logs')">查看觀察日誌 →</button></h3>
+        <p>主動畫面陪伴採用「本機視覺感測＋雲端／本機反應判斷」雙層架構，所有原始截圖僅保留於本機記憶體，不會上傳雲端：</p>
+        <div class="manual-flow">
+          <span class="m-node">1. DXGI 隨選擷取</span><span class="m-arrow">→</span>
+          <span class="m-node">2. 防抖／冷卻／去重</span><span class="m-arrow">→</span>
+          <span class="m-node">3. WoW Bridge / Atlas / OCR</span><span class="m-arrow">→</span>
+          <span class="m-node">4. 本機 VLM 摘要 (Qwen)</span><span class="m-arrow">→</span>
+          <span class="m-node">5. 新鮮度檢查</span><span class="m-arrow">→</span>
+          <span class="m-node">6. Gemini 決定是否回應</span><span class="m-arrow">→</span>
+          <span class="m-node">7. Bubble 顯示並回報</span>
+        </div>
+        <ul>
+          <li><code>stream_watcher.py</code> 負責前景視窗追蹤、冷卻與場景去重，並於 <code>REACT</code> 發生時推送事件予桌面端。</li>
+          <li>桌面端收到事件後呼叫雲端 <code>/v1/pet/screen-react</code>（或本機模型），最後透過 <code>POST /v1/vision/logs/outcome</code> 將實際結果（<code>shown</code> / <code>ai_quiet</code> / <code>skipped</code> / <code>error</code>）寫回日誌並視情況縮短冷卻。</li>
+        </ul>
+      </section>
+
+      <section class="manual-sec" id="manual-tabs">
+        <h3><span>2. 分頁功能導覽</span></h3>
+        <div class="manual-grid">
+          <div class="manual-mini">
+            <strong>📋 觀察日誌</strong>
+            <p>檢視最近 40 筆主動／手動分析紀錄及 60 筆 Stage 1 快篩紀錄；上方快捷列可即時檢視冷卻與暫停／試跑；每筆可送交 Teacher 標註或修正為 WoW 範例。</p>
+            <button type="button" onclick="switchDebugTab('logs')">前往</button>
+          </div>
+          <div class="manual-mini">
+            <strong>⚙️ 監測與冷卻</strong>
+            <p>集中管理分析模式、解析度、快捷預設、遊戲全局冷卻、影片／非遊戲防洗版冷卻、OCR 快速通道與 WoW 死亡／OT 警報門檻；修改後即時寫入並熱生效。</p>
+            <button type="button" onclick="switchDebugTab('stream')">前往</button>
+          </div>
+          <div class="manual-mini">
+            <strong>🎮 遊戲圖鑑 (Atlas)</strong>
+            <p>以本機 DINOv2 / OpenCV 特徵辨識《異環》等遊戲角色、隊伍與物件，支援 ROI 標定、參考圖管理、知識卡編輯及背景自動學習審核。</p>
+            <button type="button" onclick="switchDebugTab('game-atlas')">前往</button>
+          </div>
+          <div class="manual-mini">
+            <strong>🔌 WoW Bridge & ROI</strong>
+            <p>驗證 <code>GeminiPetBridge</code> 左上角像素遙測，管理玩家角色名單（區分自己 vs 隊友／Boss），以及標定 Details / 警報區域 4K 合成框線。</p>
+            <button type="button" onclick="switchDebugTab('wow-cal')">前往</button>
+          </div>
+          <div class="manual-mini">
+            <strong>📚 範例庫與飛輪</strong>
+            <p>管理多遊戲標準範例、待審核 Teacher 草稿、動態 Few-Shot 注入與 LoRA JSONL 訓練資料進度，並支援 LOW / MEDIUM / HIGH 思考深度對比。</p>
+            <button type="button" onclick="switchDebugTab('wow-samples')">前往</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="manual-sec" id="manual-cooldowns">
+        <h3><span>3. 冷卻與防重機制詳解</span><button type="button" onclick="switchDebugTab('stream')">調整冷卻 →</button></h3>
+        <table class="manual-tbl">
+          <thead>
+            <tr><th>參數鍵名</th><th>預設／範圍</th><th>設為 0 的含義</th><th>實際行為說明</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>react_cooldown_sec</code></td><td>120（15–600）</td><td>不適用</td><td><strong>全局／遊戲</strong>命中並顯示 Bubble 後的冷卻秒數。若桌面端有傳入覆寫值，將以桌面端設定優先。</td></tr>
+            <tr><td><code>ai_quiet_cooldown_sec</code></td><td>60（0–600）</td><td>無冷卻（立即重試）</td><td>本機回報 <code>REACT</code>，但雲端／本機反應模型判定 <code>ai_quiet</code>（未顯示 Bubble）時，將該次冷卻縮短至此秒數，避免未回應卻鎖死 10 分鐘。</td></tr>
+            <tr><td><code>video_cooldown_sec</code></td><td>300（0 / 30–3600）</td><td>跟隨 <code>react_cooldown_sec</code></td><td>Chrome / Edge 等 <strong>YouTube / Bilibili / Twitch 影片場景</strong>的獨立冷卻。與遊戲冷卻分開計算。</td></tr>
+            <tr><td><code>video_dwell_sec</code></td><td>20（5–120）</td><td>不適用</td><td>切換至新影片或 Shorts 後，須停留超過此秒數才會評估，減少快速滑動誤觸發。</td></tr>
+            <tr><td><code>non_game_cooldown_sec</code></td><td>0（0 / 30–3600）</td><td>跟隨內建預設</td><td>覆寫其他非遊戲場景冷卻（<code>shopping_compare</code> 180s、<code>reading_docs</code> 240s、<code>general_other</code> 240s、<code>chat_social</code> 420s）。</td></tr>
+            <tr><td><code>non_game_quiet_ttl_sec</code></td><td>120（0 / 15–1800）</td><td>停用</td><td>非遊戲畫面經本機 VLM 判定 <code>quiet</code> 後，暫時抑制同一標題畫面的重複掃描，避免每 3–4 秒重複推論。</td></tr>
+            <tr><td><code>min_cross_scene_gap_sec</code></td><td>25（5–180）</td><td>不適用</td><td>任意兩次主動反應之間的最短跨場景間隔（例如剛在遊戲觸發，切至 Chrome 至少需等待此秒數）。</td></tr>
+            <tr><td><code>max_stale_sec</code></td><td>12（4–30）</td><td>不適用</td><td>從擷取至推送的最長容許耗時；高解析度（1080p/2K）建議設為 <code>8–12</code> 秒，避免推論耗時導致事件被丟棄。</td></tr>
+            <tr><td><code>wow_death_cooldown_sec</code></td><td>300（0–3600）</td><td>關閉死亡提醒</td><td>WoW <code>player_death</code> 即時警報冷卻；另搭配 <code>_death_episode_active</code> 鎖定同一次死亡，跨 Alt-Tab 或墓地轉區必須偵測到復活（<code>is_dead=false</code>）才會解除。</td></tr>
+            <tr><td><code>wow_ot_cooldown_sec</code></td><td>600（0–3600）</td><td>關閉 OT 警報</td><td>WoW <code>ot_aggro</code> / <code>tank_lost_aggro</code> 防洗版冷卻，需同時滿足 <code>wow_ot_min_group</code> 人數門檻與有效目標條件。</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section class="manual-sec" id="manual-files">
+        <h3><span>4. 設定檔位置與優先序</span></h3>
+        <p>目前系統同時存在多個設定檔，且桌面端與除錯頁之間為<strong>單向同步</strong>（除錯頁不會回寫桌面端）：</p>
+        <table class="manual-tbl">
+          <thead>
+            <tr><th>檔案路徑</th><th>負責模組</th><th>關鍵欄位與優先序</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>GeminiPetWorkspace\\stream_watcher_config.json</code></td><td>本頁「監測與冷卻」</td><td>解析度（<code>proactive_max_width/height</code>）、所有冷卻、<code>video_*</code>、<code>non_game_*</code>、<code>wow_*</code>、<code>max_stale_sec</code>。<strong>解析度以此檔優先</strong>。</td></tr>
+            <tr><td><code>%APPDATA%\\gemini-pet-desktop\\pet-desktop-config.json</code></td><td>桌面寵設定視窗</td><td><code>visionConfig</code>（<code>proactiveCooldownSec</code>、<code>proactiveSensitivity</code>、<code>resolution</code>、<code>reactionModel</code>）。<strong>冷卻與敏感度目前以此檔的 runtime override 優先</strong>。</td></tr>
+            <tr><td><code>GeminiPetWorkspace\\vision_settings.yaml</code></td><td>Sidecar 核心預設</td><td>本機 VLM 模型名稱（如 <code>qwen3.5-pet:v2</code>）、擷取後端、預設壓縮品質與服務埠號。</td></tr>
+            <tr><td><code>GeminiPetWorkspace\\vision-app-hints.json</code></td><td>應用程式提示規則</td><td>依程序名稱／路徑／標題注入專屬辨識重點（如《異環》、WoW Forever/Retail、YouTube）。</td></tr>
+            <tr><td><code>GeminiPetWorkspace\\pet-style-prompt.json</code></td><td>廣東話口吻風格</td><td>定義回應語言規範、遊戲術語與補充提示詞。</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section class="manual-sec" id="manual-badges">
+        <h3><span>5. 觀察日誌狀態徽章與 Bubble 標籤</span></h3>
+        <table class="manual-tbl">
+          <thead>
+            <tr><th>徽章</th><th>意義</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><span class="badge b-react">PROACTIVE · REACT</span></td><td>本機 VLM（或 Bridge 即時觸發）判定值得回應且通過新鮮度檢查，已推送至桌面端佇列。<strong>不等同於已顯示 Bubble</strong>。</td></tr>
+            <tr><td><span class="badge b-quiet">PROACTIVE · QUIET</span></td><td>本機 VLM 判定無須回應，或推論逾時遭丟棄；非遊戲畫面將套用 <code>non_game_quiet_ttl_sec</code>。</td></tr>
+            <tr><td><span class="badge b-bubble-shown">💬 已顯示 BUBBLE</span></td><td>桌面端確實顯示了氣泡，徽章提示會附上反應模型與延遲毫秒，卡片下方綠框顯示實際文字。</td></tr>
+            <tr><td><span class="badge b-bubble-quiet">🤫 未顯示 BUBBLE (AI 靜音)</span></td><td>反應模型回傳 <code>should_react=false</code>，同時將本次冷卻縮短為 <code>ai_quiet_cooldown_sec</code>。</td></tr>
+            <tr><td><span class="badge b-bubble-skipped">⏭️ 未顯示 BUBBLE：原因</span></td><td>桌面端略過顯示，常見原因：<code>panel_open</code>、<code>busy</code>、<code>stale_client</code>、<code>duplicate</code>。</td></tr>
+            <tr><td><span class="badge b-bubble-error">⚠️ BUBBLE 失敗</span></td><td>呼叫 BFF 或本機模型時發生錯誤（如 <code>no_token</code> 或網路逾時）。</td></tr>
+            <tr><td><span class="badge b-bubble-pending">⏳ BUBBLE 待回報</span></td><td>已寫入推送佇列，但尚未收到桌面端回報（可能仍在處理中，或在佇列等待期間逾時遭丟棄）。</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section class="manual-sec" id="manual-faq">
+        <h3><span>6. 常見問題排錯（FAQ）</span></h3>
+        <ul>
+          <li><strong>為什麼玩遊戲很久都沒有 Bubble？</strong> 先於「觀察日誌」篩選 <code>REACT</code>：若顯示大量 <code>AI 靜音</code>，請調低 <code>ai_quiet_cooldown_sec</code>（如 45–60s）或調整桌面寵敏感度；若停在 <code>待回報</code>，請檢查 <code>max_stale_sec</code> 是否小於實際推論耗時（1080p 約 3–4s，建議設 8–12s）。</li>
+          <li><strong>為什麼 Chrome / YouTube 頻繁跳出反應？</strong> 影片場景使用獨立的 <code>video_cooldown_sec</code> 與 <code>video_dwell_sec</code>。將 <code>video_cooldown_sec</code> 設為 <code>0</code>（跟隨全局）或 <code>300–600</code> 秒，並確保 <code>non_game_quiet_ttl_sec</code> ≥ 120 秒即可大幅減少重複掃描。</li>
+          <li><strong>為什麼 WoW 死亡跑屍一直重複播報？</strong> 確認 <code>wow_death_cooldown_sec</code> 大於 0（建議 300s），並已重啟 Sidecar 載入 <code>_death_episode_active</code> 跨視窗鎖定邏輯。</li>
+          <li><strong>在「監測與冷卻」改了冷卻秒數，為何剩餘時間好像沒變？</strong> 檢查該欄位上方是否出現黃色覆寫提示——若桌面寵設定視窗有設定 <code>proactiveCooldownSec</code>，會優先覆蓋此處；請兩邊同步修改。</li>
+          <li><strong>遊戲時開啟主動陪伴出現掉幀怎麼辦？</strong> 將解析度降至 <code>540p</code> 或 <code>720p</code>、確認分析模式為 <code>single_pass</code>，並適當提高 <code>interval_sec</code>（5–8s）與 <code>react_cooldown_sec</code>（300–600s）。</li>
+        </ul>
+      </section>
+
+      <section class="manual-sec" id="manual-reload">
+        <h3><span>7. 生效與重啟指南</span></h3>
+        <ul>
+          <li><strong>修改冷卻／解析度／WoW ROI／Atlas／飛輪參數</strong>：點擊對應分頁的「儲存」按鈕即可<strong>即時熱生效</strong>，無須重啟。</li>
+          <li><strong>更新 Sidecar Python 程式碼或新版 <code>/debug</code> 頁面</strong>：重新啟動本機 Sidecar 行程（或重開桌面寵）。</li>
+          <li><strong>更新桌面端 Electron 主行程（<code>main.js</code> / <code>preload.js</code> / <code>screen-vision-service.js</code>）</strong>：重新啟動開發版，或重新打包 <code>.exe</code>。</li>
+          <li><strong>更新雲端 BFF（反應 Prompt / <code>desktop-adapter.js</code>）</strong>：須部署 <code>gemini-pet-bff</code> 至 Cloudflare Workers 後才會於線上版桌面寵生效。</li>
+        </ul>
+      </section>
+    </div>
+  </div>
+
   <!-- CORRECTION MODAL -->
   <div class="modal-bg" id="correctModal">
     <div class="modal">
@@ -729,18 +998,141 @@ DEBUG_HTML = """<!DOCTYPE html>
 
     function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }
 
+    function switchDebugTab(tabName, scrollId) {
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tabName));
+      document.querySelectorAll('.tab-pane').forEach(p => p.classList.toggle('active', p.id === 'tab-' + tabName));
+      if (tabName === 'stream') loadStreamStatus(true);
+      if (tabName === 'game-atlas') loadAtlasProfiles();
+      if (tabName === 'wow-cal') loadWowProfile();
+      if (tabName === 'wow-samples') loadSamples();
+      if (scrollId) {
+        setTimeout(() => {
+          const el = document.getElementById(scrollId);
+          if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 40);
+      }
+    }
+    window.switchDebugTab = switchDebugTab;
+
+    window.filterManualSections = () => {
+      const q = (document.getElementById('manualSearchInput')?.value || '').trim().toLowerCase();
+      document.querySelectorAll('#tab-manual .manual-sec').forEach(sec => {
+        const hit = !q || sec.textContent.toLowerCase().includes(q);
+        sec.style.display = hit ? '' : 'none';
+      });
+    };
+
+    const STREAM_PRESETS = {
+      game_quiet: {
+        pipeline_mode: 'single_pass', proactive_max_width: 960, proactive_max_height: 540,
+        react_cooldown_sec: 600, ai_quiet_cooldown_sec: 60, interval_sec: 5.0, settle_sec: 1.8, max_stale_sec: 8.0,
+        video_cooldown_sec: 300, video_dwell_sec: 25, non_game_cooldown_sec: 0, non_game_quiet_ttl_sec: 120,
+        min_cross_scene_gap_sec: 25, wow_death_cooldown_sec: 300, wow_ot_cooldown_sec: 600,
+      },
+      balanced: {
+        pipeline_mode: 'single_pass', proactive_max_width: 1600, proactive_max_height: 900,
+        react_cooldown_sec: 180, ai_quiet_cooldown_sec: 60, interval_sec: 5.0, settle_sec: 1.8, max_stale_sec: 10.0,
+        video_cooldown_sec: 240, video_dwell_sec: 20, non_game_cooldown_sec: 0, non_game_quiet_ttl_sec: 120,
+        min_cross_scene_gap_sec: 25, wow_death_cooldown_sec: 300, wow_ot_cooldown_sec: 600,
+      },
+      active: {
+        pipeline_mode: 'single_pass', proactive_max_width: 1600, proactive_max_height: 900,
+        react_cooldown_sec: 90, ai_quiet_cooldown_sec: 30, interval_sec: 4.0, settle_sec: 1.4, max_stale_sec: 10.0,
+        video_cooldown_sec: 120, video_dwell_sec: 12, non_game_cooldown_sec: 90, non_game_quiet_ttl_sec: 60,
+        min_cross_scene_gap_sec: 15, wow_death_cooldown_sec: 180, wow_ot_cooldown_sec: 300,
+      },
+      focus: {
+        pipeline_mode: 'single_pass', proactive_max_width: 1600, proactive_max_height: 900,
+        react_cooldown_sec: 600, ai_quiet_cooldown_sec: 180, interval_sec: 6.0, settle_sec: 2.0, max_stale_sec: 10.0,
+        video_cooldown_sec: 600, video_dwell_sec: 35, non_game_cooldown_sec: 480, non_game_quiet_ttl_sec: 300,
+        min_cross_scene_gap_sec: 45, wow_death_cooldown_sec: 300, wow_ot_cooldown_sec: 900,
+      },
+    };
+
+    window.applyStreamPreset = async (name) => {
+      const p = STREAM_PRESETS[name];
+      if (!p) return;
+      const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = String(v); };
+      setVal('stPipelineModeSel', p.pipeline_mode);
+      setVal('stProactiveResSel', `${p.proactive_max_width}x${p.proactive_max_height}`);
+      setVal('stCooldownInput', p.react_cooldown_sec);
+      setVal('stAiQuietCooldownInput', p.ai_quiet_cooldown_sec);
+      setVal('stIntervalInput', p.interval_sec);
+      setVal('stSettleInput', p.settle_sec);
+      setVal('stMaxStaleInput', p.max_stale_sec);
+      setVal('stVideoCooldownInput', p.video_cooldown_sec);
+      setVal('stVideoDwellInput', p.video_dwell_sec);
+      setVal('stNonGameCooldownInput', p.non_game_cooldown_sec);
+      setVal('stNonGameQuietTtlInput', p.non_game_quiet_ttl_sec);
+      setVal('stCrossSceneGapInput', p.min_cross_scene_gap_sec);
+      setVal('stWowDeathCooldownInput', p.wow_death_cooldown_sec);
+      setVal('stWowOtCooldownInput', p.wow_ot_cooldown_sec);
+      syncLegacyTwoStageDim();
+      await saveStreamConfig(p);
+    };
+
+    function syncLegacyTwoStageDim() {
+      const blk = document.getElementById('legacyTwoStageBlock');
+      const mode = document.getElementById('stPipelineModeSel')?.value || 'single_pass';
+      if (blk) blk.classList.toggle('legacy-dim', mode === 'single_pass');
+    }
+
+    function renderHeaderPills(st) {
+      const el = document.getElementById('hdrPills');
+      if (!el || !st) return;
+      el.innerHTML = [
+        `<span class="hpill ok">模型: ${esc(st.model || '-')}</span>`,
+        `<span class="hpill ${st.online ? 'ok' : 'err'}">Ollama: ${st.online ? '線上' : '離線'}</span>`,
+        `<span class="hpill ${st.streamActive ? 'ok' : 'warn'}">主動監測: ${st.streamActive ? '運行中 (' + esc(st.streamPipelineMode || st.streamMode || '') + ')' : '待命'}</span>`,
+        `<span class="hpill">圖鑑: ${esc(st.atlasEntitiesCount ?? 0)}</span>`,
+        `<span class="hpill">範例: ${esc(st.multiSamplesCount ?? 0)} (草稿 ${esc(st.multiDraftsCount ?? 0)})</span>`,
+      ].join('');
+    }
+
+    function renderLogsQuickBar(st) {
+      const chipsEl = document.getElementById('logsQuickChips');
+      const btnEl = document.getElementById('logsQuickToggleBtn');
+      if (!chipsEl || !st) return;
+      const cfg = st.config || {};
+      const scCd = st.scene_cooldowns_remaining || {};
+      const videoCdTxt = (parseInt(cfg.video_cooldown_sec || 0, 10) > 0) ? `${cfg.video_cooldown_sec}s` : `全局 ${cfg.react_cooldown_sec ?? 120}s`;
+      const parts = [
+        `<span class="hpill ${st.active && !st.paused ? 'ok' : 'warn'}">${st.active ? (st.paused ? '⏸️ 已暫停' : '🟢 監測中') : '⚪ 待命'}</span>`,
+        `<span class="hpill">遊戲冷卻: ${esc(st.cooldown_remaining_sec || 0)}s / ${esc(cfg.react_cooldown_sec ?? 120)}s</span>`,
+        `<span class="hpill">影片冷卻: ${esc(scCd.video || 0)}s / ${esc(videoCdTxt)}</span>`,
+        `<span class="hpill">AI 靜音: ${esc(cfg.ai_quiet_cooldown_sec ?? 60)}s</span>`,
+        `<span class="hpill">quiet 防重: ${esc(cfg.non_game_quiet_ttl_sec ?? 120)}s</span>`,
+      ];
+      if (st.stats && st.stats.last_skip_reason) {
+        parts.push(`<span class="hpill">近期跳過: ${esc(st.stats.last_skip_reason)}</span>`);
+      }
+      chipsEl.innerHTML = parts.join('');
+      if (btnEl) btnEl.textContent = st.runtime_active ? '⏸️ 暫停監測' : '▶️ 啟動監測';
+    }
+
+    window.toggleStreamRuntimeQuick = async () => {
+      if (!streamState) await loadStreamStatus(false);
+      const nextActive = !(streamState && streamState.runtime_active);
+      await saveStreamConfig({ runtime_active: nextActive });
+      await loadLogs();
+    };
+
+    window.runQuickTestOnce = async () => {
+      const chipsEl = document.getElementById('logsQuickChips');
+      if (chipsEl) chipsEl.insertAdjacentHTML('beforeend', '<span class="hpill warn" id="quickRunPill">試跑中...</span>');
+      try {
+        await fetch('/v1/vision/stream/test-once', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ force_stage2: false })
+        });
+      } finally {
+        await loadLogs();
+      }
+    };
+
     // Tabs
     document.querySelectorAll('.tab-btn').forEach(btn => {
-      btn.onclick = () => {
-        document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
-        document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
-        btn.classList.add('active');
-        document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
-        if (btn.dataset.tab === 'stream') loadStreamStatus(true);
-        if (btn.dataset.tab === 'game-atlas') loadAtlasProfiles();
-        if (btn.dataset.tab === 'wow-cal') loadWowProfile();
-        if (btn.dataset.tab === 'wow-samples') loadSamples();
-      };
+      btn.onclick = () => switchDebugTab(btn.dataset.tab);
     });
 
     previewChk.onchange = () => {
@@ -938,9 +1330,10 @@ DEBUG_HTML = """<!DOCTYPE html>
         const [stRes, lgRes] = await Promise.all([fetch('/v1/vision/status'), fetch('/v1/vision/logs')]);
         const st = await stRes.json();
         const lg = await lgRes.json();
-        statusLine.textContent = `Model: ${st.model} | Backend: ${st.captureBackend} | Crop: ${st.cropMode} | Ollama: ${st.online ? 'ONLINE' : 'OFFLINE'} | Stream: ${st.streamActive ? 'ON (' + st.streamMode + ')' : 'STANDBY'} | Atlas: ${st.atlasEntitiesCount ?? 0} (${st.atlasBackend || 'cv'}) | Flywheel Samples: ${st.multiSamplesCount ?? 0} (Drafts: ${st.multiDraftsCount ?? 0})`;
+        renderHeaderPills(st);
+        statusLine.textContent = `後端: ${st.captureBackend} | 裁切: ${st.cropMode} | 圖鑑引擎: ${st.atlasBackend || 'cv'}`;
         if (previewChk.checked) previewImg.src = '/v1/vision/latest-frame?t=' + Date.now();
-        if (document.getElementById('tab-stream').classList.contains('active')) {
+        if (document.getElementById('tab-stream').classList.contains('active') || document.getElementById('tab-logs').classList.contains('active')) {
           loadStreamStatus(false);
         }
         if (document.getElementById('tab-game-atlas').classList.contains('active') && currentAtlasProfile) {
@@ -993,6 +1386,20 @@ DEBUG_HTML = """<!DOCTYPE html>
           document.getElementById('stRoiDiffInput').value = String(cfg.roi_diff_threshold ?? 2.6);
           const aiQuietCdEl = document.getElementById('stAiQuietCooldownInput');
           if (aiQuietCdEl) aiQuietCdEl.value = String(cfg.ai_quiet_cooldown_sec ?? 60);
+          const vCdEl = document.getElementById('stVideoCooldownInput');
+          if (vCdEl) vCdEl.value = String(cfg.video_cooldown_sec ?? 300);
+          const vDwEl = document.getElementById('stVideoDwellInput');
+          if (vDwEl) vDwEl.value = String(cfg.video_dwell_sec ?? 20);
+          const ngCdEl = document.getElementById('stNonGameCooldownInput');
+          if (ngCdEl) ngCdEl.value = String(cfg.non_game_cooldown_sec ?? 0);
+          const ngQTtlEl = document.getElementById('stNonGameQuietTtlInput');
+          if (ngQTtlEl) ngQTtlEl.value = String(cfg.non_game_quiet_ttl_sec ?? 120);
+          const crossGapEl = document.getElementById('stCrossSceneGapInput');
+          if (crossGapEl) crossGapEl.value = String(cfg.min_cross_scene_gap_sec ?? 25);
+          const ocrIntEl = document.getElementById('stNonGameOcrIntervalInput');
+          if (ocrIntEl) ocrIntEl.value = String(cfg.non_game_ocr_min_interval_sec ?? 4);
+          const ocrChkEl = document.getElementById('stNonGameOcrChk');
+          if (ocrChkEl) ocrChkEl.checked = cfg.non_game_ocr_enabled !== false;
           const deathCdEl = document.getElementById('stWowDeathCooldownInput');
           if (deathCdEl) deathCdEl.value = String(cfg.wow_death_cooldown_sec ?? 300);
           const otCdEl = document.getElementById('stWowOtCooldownInput');
@@ -1001,6 +1408,18 @@ DEBUG_HTML = """<!DOCTYPE html>
           if (otGrpEl) otGrpEl.value = String(cfg.wow_ot_min_group ?? 3);
           document.getElementById('stHiresSourceSel').value = cfg.hires_source || 'trigger_frame';
           document.getElementById('stWowOnlyChk').checked = Boolean(cfg.wow_only);
+          syncLegacyTwoStageDim();
+        }
+        renderLogsQuickBar(st);
+        const ovActive = st.runtime_overrides_active || {};
+        const ovNoteEl = document.getElementById('stCooldownOvNote');
+        if (ovNoteEl) {
+          if (ovActive.react_cooldown_sec != null) {
+            ovNoteEl.style.display = 'block';
+            ovNoteEl.textContent = `ℹ️ 桌面寵設定視窗目前正在覆寫「命中後反應冷卻」為 ${ovActive.react_cooldown_sec} 秒` + (ovActive.sensitivity ? `、「敏感度」為 ${ovActive.sensitivity}` : '') + '。若需修改請同步更新桌面寵設定。';
+          } else {
+            ovNoteEl.style.display = 'none';
+          }
         }
         const runBtn = document.getElementById('toggleStreamRunBtn');
         runBtn.textContent = st.runtime_active ? '⏸️ 暫停背景監測' : '▶️ 立即啟動背景監測';
@@ -1012,11 +1431,18 @@ DEBUG_HTML = """<!DOCTYPE html>
           <span class="wchip ${st.active ? 'player' : ''}">狀態: ${st.active ? (st.paused ? '⏸️ 暫停' : '🟢 運行中') : '⚪ 待命'}</span>
           <span class="wchip zone">模式: ${esc(cfg.pipeline_mode || 'single_pass')}</span>
           <span class="wchip">解析度: ${esc(resText)}</span>
-          <span class="wchip">掃描: ${stats.ticks || 0} (靜止 ${stats.skipped_static || 0} / 雜訊 ${stats.skipped_noise || 0} / 穩窗 ${stats.skipped_settling || 0} / 過期 ${stats.skipped_stale || 0})</span>
+          <span class="wchip">掃描: ${stats.ticks || 0} (靜止 ${stats.skipped_static || 0} / 冷卻 ${stats.skipped_cooldown || 0} / 穩窗 ${stats.skipped_settling || 0} / 過期 ${stats.skipped_stale || 0})</span>
           <span class="wchip target">觸發: ${stats.triggers || 0} 次 (${stats.last_hires_ms || 0} ms)</span>
           <span class="wchip">Diff: 全 ${stats.last_global_diff || 0} / ROI ${stats.last_roi_diff || 0}</span>
-          <span class="wchip">冷卻剩餘: ${st.cooldown_remaining_sec || 0}s</span>
         `;
+        const scRem = st.scene_cooldowns_remaining || {};
+        const scChips = [
+          `<span class="wchip">全局／遊戲冷卻剩餘: ${st.cooldown_remaining_sec || 0}s</span>`,
+          ...Object.entries(scRem).map(([k, v]) => `<span class="wchip zone">${esc(k)} 剩餘: ${esc(v)}s</span>`),
+        ];
+        if (stats.last_skip_reason) scChips.push(`<span class="wchip">最近跳過: ${esc(stats.last_skip_reason)}</span>`);
+        const cdBox = document.getElementById('streamCooldownChips');
+        if (cdBox) cdBox.innerHTML = scChips.join('');
 
         const last = stats.last_scout_result;
         const box = document.getElementById('streamLastScoutBox');
@@ -1047,6 +1473,22 @@ DEBUG_HTML = """<!DOCTYPE html>
           const v = parseInt(document.getElementById('stAiQuietCooldownInput')?.value, 10);
           return Number.isFinite(v) ? v : 60;
         })(),
+        video_cooldown_sec: (() => {
+          const v = parseInt(document.getElementById('stVideoCooldownInput')?.value, 10);
+          return Number.isFinite(v) ? v : 300;
+        })(),
+        video_dwell_sec: parseFloat(document.getElementById('stVideoDwellInput')?.value) || 20.0,
+        non_game_cooldown_sec: (() => {
+          const v = parseInt(document.getElementById('stNonGameCooldownInput')?.value, 10);
+          return Number.isFinite(v) ? v : 0;
+        })(),
+        non_game_quiet_ttl_sec: (() => {
+          const v = parseInt(document.getElementById('stNonGameQuietTtlInput')?.value, 10);
+          return Number.isFinite(v) ? v : 120;
+        })(),
+        min_cross_scene_gap_sec: parseInt(document.getElementById('stCrossSceneGapInput')?.value, 10) || 25,
+        non_game_ocr_min_interval_sec: parseFloat(document.getElementById('stNonGameOcrIntervalInput')?.value) || 4.0,
+        non_game_ocr_enabled: document.getElementById('stNonGameOcrChk') ? document.getElementById('stNonGameOcrChk').checked : true,
         settle_sec: parseFloat(document.getElementById('stSettleInput').value) || 1.8,
         max_stale_sec: parseFloat(document.getElementById('stMaxStaleInput').value) || 12.0,
         diff_threshold: parseFloat(document.getElementById('stGlobalDiffInput').value) || 2.2,
@@ -1079,6 +1521,7 @@ DEBUG_HTML = """<!DOCTYPE html>
       }
     }
 
+    document.getElementById('stPipelineModeSel').onchange = () => syncLegacyTwoStageDim();
     document.getElementById('stModeSingleBtn').onclick = () => { selectedStage1Mode = 'single_lowres'; renderStage1ModeButtons(); saveStreamConfig(); };
     document.getElementById('stModeStripBtn').onclick = () => { selectedStage1Mode = 'strip_3frame'; renderStage1ModeButtons(); saveStreamConfig(); };
     document.getElementById('saveStreamCfgBtn').onclick = () => saveStreamConfig();

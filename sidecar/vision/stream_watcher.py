@@ -35,6 +35,9 @@ BRIDGE_DEATH_COOLDOWN_SEC = 300.0  # Default 5-min anti-spam cooldown for player
 BRIDGE_OT_COOLDOWN_SEC = 600.0     # Default 10-min anti-spam cooldown for OT / tank_lost_aggro alerts
 BRIDGE_OT_MIN_GROUP = 3            # Default minimum group size for OT alerts
 AI_QUIET_COOLDOWN_SEC = 60.0       # Short cooldown when Gemini/local model stays quiet (no bubble shown)
+VIDEO_COOLDOWN_SEC = 300           # Default cooldown between YouTube/video reactions (0 = follow react_cooldown_sec)
+VIDEO_DWELL_SEC = 20.0             # Default dwell seconds before reacting to a new video/Short
+NON_GAME_QUIET_TTL_SEC = 120       # Default dedup TTL when local VLM returns quiet on non-game scenes (0 = disable)
 
 
 def get_default_stream_config() -> dict[str, Any]:
@@ -47,6 +50,10 @@ def get_default_stream_config() -> dict[str, Any]:
         "stage1_mode": "single_lowres",  # single_lowres | strip_3frame
         "react_cooldown_sec": 120,
         "ai_quiet_cooldown_sec": int(AI_QUIET_COOLDOWN_SEC),  # 0 = immediate retry; 1-600 = seconds after ai_quiet
+        "video_cooldown_sec": VIDEO_COOLDOWN_SEC,             # 0 = follow react_cooldown_sec; 30-3600 = seconds
+        "video_dwell_sec": VIDEO_DWELL_SEC,                   # 5-120 seconds before reacting to a new video/Short
+        "non_game_cooldown_sec": 0,                           # 0 = use built-in scene default; 30-3600 = override seconds
+        "non_game_quiet_ttl_sec": NON_GAME_QUIET_TTL_SEC,     # 0 = disable; 15-1800 = suppress re-scanning quiet page
         "diff_threshold": 2.2,
         "roi_diff_threshold": 2.6,
         "scout_max_width": 640,
@@ -109,6 +116,22 @@ def sanitize_stream_config(raw: Any) -> dict[str, Any]:
         "stage1_mode": stage1_mode,
         "react_cooldown_sec": int(round(_num("react_cooldown_sec", base["react_cooldown_sec"], 15.0, 600.0))),
         "ai_quiet_cooldown_sec": int(round(_num("ai_quiet_cooldown_sec", base["ai_quiet_cooldown_sec"], 0.0, 600.0))),
+        "video_cooldown_sec": (
+            0
+            if int(round(_num("video_cooldown_sec", base["video_cooldown_sec"], 0.0, 3600.0))) <= 0
+            else int(round(_num("video_cooldown_sec", base["video_cooldown_sec"], 30.0, 3600.0)))
+        ),
+        "video_dwell_sec": round(_num("video_dwell_sec", base["video_dwell_sec"], 5.0, 120.0), 1),
+        "non_game_cooldown_sec": (
+            0
+            if int(round(_num("non_game_cooldown_sec", base["non_game_cooldown_sec"], 0.0, 3600.0))) <= 0
+            else int(round(_num("non_game_cooldown_sec", base["non_game_cooldown_sec"], 30.0, 3600.0)))
+        ),
+        "non_game_quiet_ttl_sec": (
+            0
+            if int(round(_num("non_game_quiet_ttl_sec", base["non_game_quiet_ttl_sec"], 0.0, 1800.0))) <= 0
+            else int(round(_num("non_game_quiet_ttl_sec", base["non_game_quiet_ttl_sec"], 15.0, 1800.0)))
+        ),
         "diff_threshold": round(_num("diff_threshold", base["diff_threshold"], 0.3, 20.0), 2),
         "roi_diff_threshold": round(_num("roi_diff_threshold", base["roi_diff_threshold"], 0.5, 25.0), 2),
         "scout_max_width": int(round(_num("scout_max_width", base["scout_max_width"], 426, 960))),
@@ -366,6 +389,8 @@ class StreamWatcher:
         self._last_scout_at: float = 0.0
         self._last_trigger_at: float = 0.0
         self._last_trigger_log_id: str = ""
+        self._last_trigger_scene_type: str = ""
+        self._last_trigger_scene_ts: float = 0.0
         self._last_death_react_at: float = 0.0
         self._death_episode_active: bool = False
         self._last_ot_react_at: float = 0.0
@@ -507,8 +532,34 @@ class StreamWatcher:
                     return active, None
                 self._event_cond.wait(timeout=rem)
 
+    @staticmethod
+    def _resolve_scene_timing(scene_policy: Any, cfg: dict[str, Any], eff_cooldown: float) -> tuple[float, float]:
+        """Return effective (cooldown_sec, dwell_sec) for a scene policy with user overrides applied."""
+        st = str(getattr(scene_policy, "scene_type", "") or "")
+        base_cd = float(getattr(scene_policy, "cooldown_sec", 120))
+        base_dwell = float(getattr(scene_policy, "dwell_sec", 12.0))
+        if st == "video":
+            vc = float(cfg.get("video_cooldown_sec", VIDEO_COOLDOWN_SEC))
+            eff_cd = float(eff_cooldown) if vc <= 0 else vc
+            eff_dwell = float(cfg.get("video_dwell_sec", VIDEO_DWELL_SEC))
+            return eff_cd, eff_dwell
+        if st in ("shopping_compare", "reading_docs", "general_other", "chat_social"):
+            ng_cd = float(cfg.get("non_game_cooldown_sec", 0))
+            eff_cd = ng_cd if ng_cd > 0 else base_cd
+            return eff_cd, base_dwell
+        return base_cd, base_dwell
+
+    def _effective_scene_cooldown_by_name(self, scene_type: str, cfg: dict[str, Any], eff_cooldown: float) -> float:
+        from vision.scene_classifier import SCENE_POLICIES
+
+        pol = SCENE_POLICIES.get(scene_type)
+        if pol is None:
+            return float(eff_cooldown)
+        eff_cd, _ = self._resolve_scene_timing(pol, cfg, eff_cooldown)
+        return eff_cd
+
     def on_bubble_outcome(self, *, log_id: str = "", status: str = "") -> bool:
-        """Shorten game cooldown when cloud/local reaction stayed quiet so no-bubble guesses do not block for 10 min."""
+        """Shorten cooldown when cloud/local reaction stayed quiet so no-bubble guesses do not lock out reactions."""
         clean_id = str(log_id or "").strip()
         norm_status = str(status or "").strip().lower()
         if not clean_id or norm_status != "ai_quiet":
@@ -519,21 +570,34 @@ class StreamWatcher:
                 return False
             eff_cd = float(self._effective_cooldown_sec(cfg, self._runtime_overrides))
             quiet_cd_cfg = float(cfg.get("ai_quiet_cooldown_sec", AI_QUIET_COOLDOWN_SEC))
+            now_ts = time.time()
+            adjusted = False
             short_cd = min(eff_cd, max(0.0, quiet_cd_cfg))
+            if self._last_trigger_at > 0 and eff_cd > short_cd:
+                new_anchor = now_ts - (eff_cd - short_cd)
+                if new_anchor < self._last_trigger_at:
+                    self._last_trigger_at = new_anchor
+                    adjusted = True
+            sc_type = self._last_trigger_scene_type
+            sc_ts = self._last_trigger_scene_ts
+            if sc_type and sc_ts > 0 and self._last_trigger_by_scene.get(sc_type) == sc_ts:
+                sc_eff_cd = self._effective_scene_cooldown_by_name(sc_type, cfg, eff_cd)
+                sc_short_cd = min(sc_eff_cd, max(0.0, quiet_cd_cfg))
+                if sc_eff_cd > sc_short_cd:
+                    new_sc_anchor = now_ts - (sc_eff_cd - sc_short_cd)
+                    if new_sc_anchor < sc_ts:
+                        self._last_trigger_by_scene[sc_type] = new_sc_anchor
+                        adjusted = True
             self._last_trigger_log_id = ""
-            if self._last_trigger_at <= 0 or eff_cd <= short_cd:
-                return False
-            new_anchor = time.time() - (eff_cd - short_cd)
-            if new_anchor < self._last_trigger_at:
-                self._last_trigger_at = new_anchor
+            self._last_trigger_scene_type = ""
+            self._last_trigger_scene_ts = 0.0
+            if adjusted:
                 logger.info(
-                    "bubble outcome ai_quiet for %s: shortened remaining cooldown from %.0fs to %.0fs",
+                    "bubble outcome ai_quiet for %s: shortened remaining cooldown to <= %.0fs",
                     clean_id,
-                    eff_cd,
-                    short_cd,
+                    max(0.0, quiet_cd_cfg),
                 )
-                return True
-            return False
+            return adjusted
 
     def get_game_foreground_state(self) -> tuple[bool, str]:
         with self._lock:
@@ -549,6 +613,19 @@ class StreamWatcher:
             cooldown_rem = max(0.0, eff_cd - (now - self._last_trigger_at)) if self._last_trigger_at > 0 else 0.0
             active = bool(self._runtime_active and cfg.get("enabled", True))
             effective_cfg = {**cfg, "react_cooldown_sec": eff_cd}
+            scene_cooldowns_rem: dict[str, float] = {}
+            for st_key, st_ts in self._last_trigger_by_scene.items():
+                if st_ts <= 0:
+                    continue
+                st_eff = self._effective_scene_cooldown_by_name(st_key, cfg, float(eff_cd))
+                rem = max(0.0, st_eff - (now - st_ts))
+                if rem > 0.2:
+                    scene_cooldowns_rem[st_key] = round(rem, 1)
+            ov_active: dict[str, Any] = {}
+            if self._runtime_overrides.get("react_cooldown_sec") is not None:
+                ov_active["react_cooldown_sec"] = eff_cd
+            if self._runtime_overrides.get("sensitivity") is not None:
+                ov_active["sensitivity"] = str(self._runtime_overrides.get("sensitivity"))
             return {
                 "ok": True,
                 "active": active,
@@ -561,6 +638,8 @@ class StreamWatcher:
                 "pending_count": len(self._pending_events),
                 "buffer_frames": len(self._rolling_buffer),
                 "cooldown_remaining_sec": round(cooldown_rem, 1),
+                "scene_cooldowns_remaining": scene_cooldowns_rem,
+                "runtime_overrides_active": ov_active,
                 "stats": dict(self._stats),
             }
 
@@ -729,8 +808,9 @@ class StreamWatcher:
             self._last_in_cooldown = bool(in_cooldown)
             non_game_ocr_enabled = bool(cfg.get("non_game_ocr_enabled", True))
             min_cross_scene_gap = float(cfg.get("min_cross_scene_gap_sec", 25))
+            eff_scene_cooldown, eff_scene_dwell = self._resolve_scene_timing(scene_policy, cfg, float(eff_cooldown))
             last_scene_trigger = self._last_trigger_by_scene.get(scene_policy.scene_type, 0.0)
-            scene_in_cooldown = last_scene_trigger > 0 and (now_ts - last_scene_trigger) < float(scene_policy.cooldown_sec)
+            scene_in_cooldown = last_scene_trigger > 0 and (now_ts - last_scene_trigger) < eff_scene_cooldown
             cross_scene_blocked = self._last_trigger_at > 0 and (now_ts - self._last_trigger_at) < min_cross_scene_gap
             dwell_elapsed = max(0.0, now_ts - self._scene_dwell_since) if self._scene_dwell_since > 0 else 0.0
             can_check_error_bypass = (
@@ -764,7 +844,7 @@ class StreamWatcher:
                             self._stats["last_app"] = decision.foreground_title[:80]
                             self._stats["last_skip_reason"] = f"cooldown:{scene_policy.scene_type}"
                         return {"ok": True, "stage": "skipped_cooldown", "scene_type": scene_policy.scene_type}
-                    if (not scene_policy.require_change_after_dwell) and dwell_elapsed < scene_policy.dwell_sec:
+                    if (not scene_policy.require_change_after_dwell) and dwell_elapsed < eff_scene_dwell:
                         with self._lock:
                             self._stats["last_app"] = decision.foreground_title[:80]
                             self._stats["last_skip_reason"] = f"dwell:{scene_policy.scene_type}"
@@ -932,7 +1012,7 @@ class StreamWatcher:
                             self._stats["skipped_static"] += 1
                             self._stats["last_skip_reason"] = f"quiet_scene:{scene_policy.scene_type}"
                         return {"ok": True, "stage": "skipped_quiet_scene", "scene_type": scene_policy.scene_type}
-                if dwell_elapsed < scene_policy.dwell_sec:
+                if dwell_elapsed < eff_scene_dwell:
                     with self._lock:
                         self._stats["last_skip_reason"] = f"dwell:{scene_policy.scene_type}"
                     return {"ok": True, "stage": "skipped_dwell", "scene_type": scene_policy.scene_type}
@@ -947,7 +1027,7 @@ class StreamWatcher:
             non_game_dwell_ready = (
                 (not is_game_foreground)
                 and (not scene_policy.quiet_by_default or (scene_policy.scene_type == "coding_ide" and session_elapsed_g1 >= 1200.0))
-                and dwell_elapsed >= scene_policy.dwell_sec
+                and dwell_elapsed >= eff_scene_dwell
                 and (not scene_policy.require_change_after_dwell or self._scene_scroll_seen)
                 and (active_scene_fp not in self._scene_fingerprints)
             )
@@ -1279,6 +1359,8 @@ class StreamWatcher:
                 now_done = time.time()
                 self._last_trigger_at = now_done
                 self._last_trigger_log_id = log_id
+                self._last_trigger_scene_type = scene_policy.scene_type
+                self._last_trigger_scene_ts = now_done
                 self._last_trigger_by_scene[scene_policy.scene_type] = now_done
                 if active_scene_fp and not is_game_foreground:
                     self._scene_fingerprints[active_scene_fp] = now_done + float(scene_policy.fingerprint_ttl_sec)
@@ -1288,6 +1370,10 @@ class StreamWatcher:
                     self._last_death_react_at = self._last_trigger_at
                 if str(scout_res.get("event_type") or "").strip().lower() in BRIDGE_OT_EVENTS:
                     self._last_ot_react_at = self._last_trigger_at
+            elif (not should_react) and (not is_stale) and active_scene_fp and (not is_game_foreground):
+                quiet_ttl = float(cfg.get("non_game_quiet_ttl_sec", NON_GAME_QUIET_TTL_SEC))
+                if quiet_ttl > 0:
+                    self._scene_fingerprints[active_scene_fp] = time.time() + quiet_ttl
 
             state_delta_text = ""
             if use_wow and curr_bridge:
