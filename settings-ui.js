@@ -27,10 +27,10 @@ function buildSettingsHtml(initialSettings, defaults) {
       background: linear-gradient(180deg, #171b2e 0%, #101322 100%);
       border: 1px solid #384166;
       border-radius: 18px;
-      padding: 20px 22px;
+      padding: 18px 20px;
       display: flex;
       flex-direction: column;
-      justify-content: space-between;
+      overflow: hidden;
       -webkit-app-region: drag;
       box-shadow: 0 14px 34px rgba(0, 0, 0, 0.55);
     }
@@ -39,7 +39,36 @@ function buildSettingsHtml(initialSettings, defaults) {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      margin-bottom: 14px;
+      flex-shrink: 0;
+      margin-bottom: 12px;
+    }
+    .settings-body {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      padding-right: 4px;
+      scrollbar-width: thin;
+      scrollbar-color: #3a4469 transparent;
+    }
+    .settings-body::-webkit-scrollbar { width: 6px; }
+    .settings-body::-webkit-scrollbar-track { background: transparent; }
+    .settings-body::-webkit-scrollbar-thumb { background: #3a4469; border-radius: 999px; }
+    .settings-body::-webkit-scrollbar-thumb:hover { background: #525f8f; }
+    .settings-footer {
+      flex-shrink: 0;
+      padding-top: 8px;
+    }
+    button:focus-visible, input[type="range"]:focus-visible {
+      outline: 2px solid #a99eff;
+      outline-offset: 2px;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        transition: none !important;
+        animation: none !important;
+        scroll-behavior: auto !important;
+      }
     }
     h2 {
       font-size: 16px;
@@ -158,18 +187,18 @@ function buildSettingsHtml(initialSettings, defaults) {
 </head>
 <body>
   <div class="card">
-    <div>
-      <div class="header">
-        <h2>⚙️ 桌寵顯示設定</h2>
-        <button type="button" class="close-x no-drag" id="closeTopBtn" title="關閉">✕</button>
-      </div>
+    <div class="header">
+      <h2>⚙️ 桌寵顯示設定</h2>
+      <button type="button" class="close-x no-drag" id="closeTopBtn" title="關閉 (Esc)" aria-label="關閉設定視窗">✕</button>
+    </div>
 
-      <div class="section no-drag">
+    <div class="settings-body no-drag">
+      <div class="section">
         <div class="section-top">
           <span class="section-title">🐱 Avatar 大小比例</span>
           <span class="value-badge" id="avatarVal">100%</span>
         </div>
-        <input id="avatarRange" type="range" min="0.5" max="2.0" step="0.05" />
+        <input id="avatarRange" type="range" min="0.5" max="2.0" step="0.05" aria-label="Avatar 大小比例" aria-valuetext="100%" />
         <div class="presets" id="avatarPresets">
           <button type="button" class="preset-btn" data-val="0.75">75% 小</button>
           <button type="button" class="preset-btn" data-val="1">100% 預設</button>
@@ -178,12 +207,12 @@ function buildSettingsHtml(initialSettings, defaults) {
         </div>
       </div>
 
-      <div class="section no-drag">
+      <div class="section">
         <div class="section-top">
-          <span class="section-title">💬 對話泡泡 (desktopChatBubble) 大小比例</span>
+          <span class="section-title">💬 對話泡泡大小比例</span>
           <span class="value-badge" id="bubbleVal">100%</span>
         </div>
-        <input id="bubbleRange" type="range" min="0.6" max="1.8" step="0.05" />
+        <input id="bubbleRange" type="range" min="0.6" max="1.8" step="0.05" aria-label="對話泡泡大小比例" aria-valuetext="100%" />
         <div class="presets" id="bubblePresets">
           <button type="button" class="preset-btn" data-val="0.8">80% 精簡</button>
           <button type="button" class="preset-btn" data-val="1">100% 預設</button>
@@ -192,7 +221,7 @@ function buildSettingsHtml(initialSettings, defaults) {
         </div>
       </div>
 
-      <div class="section no-drag">
+      <div class="section">
         <div class="section-top">
           <span class="section-title">👀 Live2D 滑鼠視線追蹤</span>
           <span class="value-badge" id="gazeVal">全局追蹤</span>
@@ -207,11 +236,11 @@ function buildSettingsHtml(initialSettings, defaults) {
             <span class="section-title" style="font-size:12px;color:#b7c0d9;">📏 靠近本體感應半徑（隨大小縮放）</span>
             <span class="value-badge" id="gazeRadiusVal">220px</span>
           </div>
-          <input id="gazeRadiusRange" type="range" min="100" max="500" step="10" style="margin-bottom:0;" />
+          <input id="gazeRadiusRange" type="range" min="100" max="500" step="10" aria-label="靠近本體感應半徑" aria-valuetext="220px" style="margin-bottom:0;" />
         </div>
       </div>
 
-      <div class="section no-drag">
+      <div class="section">
         <div class="section-top">
           <span class="section-title">👗 服飾造型</span>
           <span class="value-badge" id="outfitVal">原裝</span>
@@ -224,8 +253,8 @@ function buildSettingsHtml(initialSettings, defaults) {
       </div>
     </div>
 
-    <div class="no-drag">
-      <div class="status" id="statusMsg"></div>
+    <div class="settings-footer no-drag">
+      <div class="status" id="statusMsg" role="status" aria-live="polite"></div>
       <div class="footer">
         <button type="button" class="btn danger" id="resetBtn">↺ 重設設定</button>
         <button type="button" class="btn primary" id="doneBtn">完成</button>
@@ -270,8 +299,10 @@ function buildSettingsHtml(initialSettings, defaults) {
 
     function syncControl(rangeEl, badgeEl, buttons, val) {
       const num = Number(val);
+      const pctText = Math.round(num * 100) + '%';
       rangeEl.value = String(num);
-      badgeEl.textContent = Math.round(num * 100) + '%';
+      rangeEl.setAttribute('aria-valuetext', pctText);
+      badgeEl.textContent = pctText;
       buttons.forEach((btn) => {
         const bVal = Number(btn.getAttribute('data-val'));
         btn.classList.toggle('active', Math.abs(bVal - num) < 0.001);
@@ -290,6 +321,7 @@ function buildSettingsHtml(initialSettings, defaults) {
         btn.classList.toggle('active', btn.getAttribute('data-gaze') === mode);
       });
       gazeRadiusRange.value = String(radius);
+      gazeRadiusRange.setAttribute('aria-valuetext', radius + 'px');
       gazeRadiusVal.textContent = radius + 'px';
       gazeRadiusBox.style.opacity = mode === 'hover' ? '1' : '0.45';
       gazeRadiusRange.disabled = mode !== 'hover';
@@ -305,7 +337,40 @@ function buildSettingsHtml(initialSettings, defaults) {
       mustacheToggleBtn.style.opacity = outfit === 'xmas' ? '1' : '0.45';
     }
 
+    let saveTimer = null;
+    let hasPendingSave = false;
+    function cancelPendingSave() {
+      if (saveTimer) {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+      }
+      hasPendingSave = false;
+    }
+    function flushPendingSave() {
+      if (saveTimer) {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+      }
+      if (!hasPendingSave) return;
+      hasPendingSave = false;
+      window.electronPet.saveSettings({ ...current });
+    }
+    function scheduleSave() {
+      if (saveTimer) clearTimeout(saveTimer);
+      hasPendingSave = true;
+      saveTimer = setTimeout(() => {
+        saveTimer = null;
+        flushPendingSave();
+      }, 100);
+    }
+
+    function closeSettingsWindow() {
+      flushPendingSave();
+      window.close();
+    }
+
     async function persist(next, msg) {
+      cancelPendingSave();
       current = await window.electronPet.saveSettings(next);
       render();
       if (msg) flashStatus(msg);
@@ -314,14 +379,16 @@ function buildSettingsHtml(initialSettings, defaults) {
     avatarRange.addEventListener('input', () => {
       current.avatarScale = Number(avatarRange.value);
       render();
-      window.electronPet.saveSettings(current);
+      scheduleSave();
     });
+    avatarRange.addEventListener('change', flushPendingSave);
 
     bubbleRange.addEventListener('input', () => {
       current.bubbleScale = Number(bubbleRange.value);
       render();
-      window.electronPet.saveSettings(current);
+      scheduleSave();
     });
+    bubbleRange.addEventListener('change', flushPendingSave);
 
     avatarPresetBtns.forEach((btn) => {
       btn.onclick = () => {
@@ -348,8 +415,9 @@ function buildSettingsHtml(initialSettings, defaults) {
     gazeRadiusRange.addEventListener('input', () => {
       current.gazeRadius = Number(gazeRadiusRange.value);
       render();
-      window.electronPet.saveSettings(current);
+      scheduleSave();
     });
+    gazeRadiusRange.addEventListener('change', flushPendingSave);
 
     outfitPresetBtns.forEach((btn) => {
       btn.onclick = () => {
@@ -367,13 +435,18 @@ function buildSettingsHtml(initialSettings, defaults) {
     };
 
     resetBtn.onclick = async () => {
+      cancelPendingSave();
       current = await window.electronPet.resetSettings();
       render();
       flashStatus('已重設為預設設定');
     };
 
-    doneBtn.onclick = () => window.close();
-    closeTopBtn.onclick = () => window.close();
+    doneBtn.onclick = closeSettingsWindow;
+    closeTopBtn.onclick = closeSettingsWindow;
+    window.addEventListener('beforeunload', flushPendingSave);
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeSettingsWindow();
+    });
 
     render();
   </script>

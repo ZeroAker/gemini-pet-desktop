@@ -684,12 +684,17 @@ function openSettingsWindow() {
     return settingsWindow;
   }
 
+  const workArea = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workAreaSize;
+  const maxFitHeight = Math.max(460, Math.min(SETTINGS_HEIGHT, workArea.height - 40));
+
   settingsWindow = new BrowserWindow({
     width: SETTINGS_WIDTH,
-    height: SETTINGS_HEIGHT,
+    height: maxFitHeight,
+    minWidth: 380,
+    minHeight: 460,
     transparent: true,
     frame: false,
-    resizable: false,
+    resizable: true,
     maximizable: false,
     alwaysOnTop: true,
     hasShadow: false,

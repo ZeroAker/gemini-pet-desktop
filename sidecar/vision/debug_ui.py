@@ -138,6 +138,27 @@ DEBUG_HTML = """<!DOCTYPE html>
     .manual-mini strong { font-size: 13px; color: #e8f0ff; }
     .tab-btn.manual-tab { border-color: rgba(162,155,254,0.35); color: #d6d2ff; }
     .tab-btn.manual-tab.active { background: rgba(162,155,254,0.24); border-color: rgba(162,155,254,0.7); color: #fff; }
+    .help-icon-btn { width: 30px; height: 30px; padding: 0; border-radius: 999px; font-weight: 700; font-size: 14px; display: inline-flex; align-items: center; justify-content: center; border-color: rgba(162,155,254,0.45); color: #d6d2ff; }
+    .help-icon-btn:hover { background: rgba(162,155,254,0.22); }
+    .modal-sm { max-width: 480px; }
+    .modal-err { font-size: 12px; color: #ff9c9c; min-height: 16px; margin-top: 4px; }
+    .toast-stack { position: fixed; top: 16px; right: 16px; z-index: 1200; display: flex; flex-direction: column; gap: 8px; max-width: min(400px, calc(100vw - 32px)); pointer-events: none; }
+    .toast-item { pointer-events: auto; display: flex; align-items: flex-start; gap: 10px; background: #192036; border: 1px solid rgba(116,185,255,0.45); border-radius: 10px; padding: 10px 12px; font-size: 12.5px; line-height: 1.45; color: #eef3ff; box-shadow: 0 10px 26px rgba(0,0,0,0.45); }
+    .toast-item.ok { border-color: rgba(46,204,113,0.65); background: #132820; color: #dcffea; }
+    .toast-item.error { border-color: rgba(231,76,60,0.72); background: #2c1619; color: #ffd9d6; }
+    .toast-close { background: transparent; border: none; color: inherit; opacity: 0.72; padding: 0 2px; font-size: 14px; line-height: 1; cursor: pointer; margin-left: auto; }
+    .toast-close:hover { opacity: 1; background: transparent; }
+    button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, a:focus-visible {
+      outline: 2px solid #8ab4ff;
+      outline-offset: 2px;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        transition: none !important;
+        animation: none !important;
+        scroll-behavior: auto !important;
+      }
+    }
   </style>
 </head>
 <body>
@@ -152,29 +173,29 @@ DEBUG_HTML = """<!DOCTYPE html>
       <label class="meta"><input type="checkbox" id="autoChk" checked /> 每 2 秒自動刷新</label>
       <button id="refreshBtn" type="button">🔄 立即刷新</button>
       <button id="clearBtn" type="button">🗑️ 清空紀錄</button>
-      <button type="button" onclick="switchDebugTab('manual')" title="開啟使用手冊與參數說明">📖 使用手冊</button>
+      <button type="button" class="help-icon-btn" id="quickHelpBtn" data-action="switch-tab" data-tab-target="manual" title="快捷開啟使用手冊" aria-label="開啟使用手冊">?</button>
     </div>
   </div>
 
-  <div class="tabs">
-    <button class="tab-btn active" data-tab="logs">📋 觀察日誌</button>
-    <button class="tab-btn" data-tab="stream">⚙️ 監測與冷卻</button>
-    <button class="tab-btn" data-tab="game-atlas">🎮 遊戲圖鑑 (Atlas)</button>
-    <button class="tab-btn" data-tab="wow-cal">🔌 WoW Bridge & ROI</button>
-    <button class="tab-btn" data-tab="wow-samples">📚 範例庫與飛輪</button>
-    <button class="tab-btn manual-tab" data-tab="manual">📖 使用手冊</button>
+  <div class="tabs" role="tablist" aria-label="視覺工作台分頁">
+    <button type="button" class="tab-btn active" id="tabbtn-logs" role="tab" aria-selected="true" aria-controls="tab-logs" tabindex="0" data-tab="logs">📋 觀察日誌</button>
+    <button type="button" class="tab-btn" id="tabbtn-stream" role="tab" aria-selected="false" aria-controls="tab-stream" tabindex="-1" data-tab="stream">⚙️ 監測與冷卻</button>
+    <button type="button" class="tab-btn" id="tabbtn-game-atlas" role="tab" aria-selected="false" aria-controls="tab-game-atlas" tabindex="-1" data-tab="game-atlas">🎮 遊戲圖鑑 (Atlas)</button>
+    <button type="button" class="tab-btn" id="tabbtn-wow-cal" role="tab" aria-selected="false" aria-controls="tab-wow-cal" tabindex="-1" data-tab="wow-cal">🔌 WoW Bridge & ROI</button>
+    <button type="button" class="tab-btn" id="tabbtn-wow-samples" role="tab" aria-selected="false" aria-controls="tab-wow-samples" tabindex="-1" data-tab="wow-samples">📚 範例庫與飛輪</button>
+    <button type="button" class="tab-btn manual-tab" id="tabbtn-manual" role="tab" aria-selected="false" aria-controls="tab-manual" tabindex="-1" data-tab="manual">📖 使用手冊</button>
   </div>
 
   <!-- TAB 1: LOGS -->
-  <div class="tab-pane active" id="tab-logs">
+  <div class="tab-pane active" id="tab-logs" role="tabpanel" aria-labelledby="tabbtn-logs">
     <div class="quick-bar" id="logsQuickBar">
       <div class="q-left" id="logsQuickChips">
         <span class="hpill">載入即時冷卻狀態中...</span>
       </div>
       <div class="q-right">
-        <button type="button" id="logsQuickToggleBtn" onclick="toggleStreamRuntimeQuick()">⏸️ 暫停／啟動</button>
-        <button type="button" id="logsQuickTestBtn" onclick="runQuickTestOnce()">⚡ 立即試跑</button>
-        <button type="button" class="primary" onclick="switchDebugTab('stream')">⚙️ 調整冷卻</button>
+        <button type="button" id="logsQuickToggleBtn" data-action="toggle-stream-runtime">⏸️ 暫停／啟動</button>
+        <button type="button" id="logsQuickTestBtn" data-action="run-quick-test">⚡ 立即試跑</button>
+        <button type="button" class="primary" data-action="switch-tab" data-tab-target="stream">⚙️ 調整冷卻</button>
       </div>
     </div>
     <div class="filter-bar" id="logFilterBar" style="margin-bottom:6px;">
@@ -197,26 +218,26 @@ DEBUG_HTML = """<!DOCTYPE html>
       <button type="button" class="filter-btn" data-status="skipped_static">⏸️ SKIPPED <span id="stCnt_skipped_static"></span></button>
       <button type="button" class="filter-btn" data-status="blocked">🛡️ BLOCKED <span id="stCnt_blocked"></span></button>
     </div>
-    <div class="preview-box" id="previewBox"><img id="previewImg" alt="Latest RAM frame" /></div>
+    <div class="preview-box" id="previewBox"><img id="previewImg" alt="最新擷取畫面預覽（純記憶體）" /></div>
     <div class="list" id="logList"><div class="empty">尚無觀察紀錄，待桌寵主動掃描一次或點擊「測試辨識畫面」後顯示。</div></div>
   </div>
 
   <!-- TAB 1.5: STREAM WATCHER & COOLDOWN SETTINGS -->
-  <div class="tab-pane" id="tab-stream">
+  <div class="tab-pane" id="tab-stream" role="tabpanel" aria-labelledby="tabbtn-stream">
     <div class="grid-stream">
       <div class="panel">
         <div class="row" style="justify-content:space-between;margin-bottom:6px;">
           <h3 style="margin:0;">⚙️ 主動監測與冷卻設定</h3>
-          <button type="button" onclick="switchDebugTab('manual', 'manual-cooldowns')" style="font-size:11px;padding:3px 8px;">📖 參數說明</button>
+          <button type="button" data-action="switch-tab" data-tab-target="manual" data-scroll-id="manual-cooldowns" style="font-size:11px;padding:3px 8px;">📖 參數說明</button>
         </div>
         <div class="meta" id="streamCfgPath" style="margin-bottom:8px;word-break:break-all;font-size:11px;"></div>
 
         <div class="preset-bar">
           <span class="meta" style="align-self:center;">快捷預設：</span>
-          <button type="button" class="preset-btn" onclick="applyStreamPreset('game_quiet')">🎮 遊戲低干擾</button>
-          <button type="button" class="preset-btn" onclick="applyStreamPreset('balanced')">⚖️ 均衡日常</button>
-          <button type="button" class="preset-btn" onclick="applyStreamPreset('active')">💬 積極互動</button>
-          <button type="button" class="preset-btn" onclick="applyStreamPreset('focus')">🤫 安靜專注</button>
+          <button type="button" class="preset-btn" data-action="apply-stream-preset" data-preset="game_quiet">🎮 遊戲低干擾</button>
+          <button type="button" class="preset-btn" data-action="apply-stream-preset" data-preset="balanced">⚖️ 均衡日常</button>
+          <button type="button" class="preset-btn" data-action="apply-stream-preset" data-preset="active">💬 積極互動</button>
+          <button type="button" class="preset-btn" data-action="apply-stream-preset" data-preset="focus">🤫 安靜專注</button>
         </div>
 
         <div class="cfg-group">
@@ -374,14 +395,14 @@ DEBUG_HTML = """<!DOCTYPE html>
         <div class="ev" id="streamLastScoutBox">尚未執行分析。</div>
         <div style="margin-top:10px;">
           <div class="meta" style="margin-bottom:6px;">🎞️ 最新一次送入 VLM 的畫面：</div>
-          <img id="streamScoutPreviewImg" alt="Last Stage-1 scout preview" style="width:100%;max-width:760px;border-radius:10px;border:1px solid rgba(255,255,255,0.14);background:#070910;min-height:120px;object-fit:contain;" />
+          <img id="streamScoutPreviewImg" alt="最近一次 Stage 1 快篩預覽" style="width:100%;max-width:760px;border-radius:10px;border:1px solid rgba(255,255,255,0.14);background:#070910;min-height:120px;object-fit:contain;" />
         </div>
       </div>
     </div>
   </div>
 
   <!-- TAB 2: WOW CALIBRATOR -->
-  <div class="tab-pane" id="tab-wow-cal">
+  <div class="tab-pane" id="tab-wow-cal" role="tabpanel" aria-labelledby="tabbtn-wow-cal">
     <div class="panel" style="margin-bottom:14px;border-color:rgba(75,215,245,0.28);">
       <div class="row" style="justify-content:space-between;margin-bottom:8px;">
         <div class="row" style="margin:0;">
@@ -462,13 +483,13 @@ DEBUG_HTML = """<!DOCTYPE html>
         <div id="compositePreviewWrap" style="display:none;margin-top:12px;">
           <div class="row" style="justify-content:space-between;">
             <span class="meta">🧪 合成效果預覽（實際送交 VLM 的圖片：頂部 4K 放大 HUD 條 + 底部標框全景）</span>
-            <button type="button" onclick="document.getElementById('compositePreviewWrap').style.display='none'">收起預覽</button>
+            <button type="button" data-action="hide-element" data-target-id="compositePreviewWrap">收起預覽</button>
           </div>
-          <img id="compositePreviewImg" style="width:100%;border-radius:10px;border:1px solid rgba(255,255,255,0.16);" />
+          <img id="compositePreviewImg" alt="WoW 合成效果預覽圖" style="width:100%;border-radius:10px;border:1px solid rgba(255,255,255,0.16);" />
           <div id="compositePreviewStats" class="ev" style="display:none;margin-top:8px;"></div>
           <div id="partyDebugWrap" style="display:none;margin-top:8px;">
             <div class="meta" style="margin-bottom:4px;">🔍 [PARTY] 色塊放大核對圖（逐格編號 #1..#N）：</div>
-            <img id="partyDebugImg" style="max-width:720px;width:100%;border-radius:8px;border:1px solid rgba(80,255,160,0.4);" />
+            <img id="partyDebugImg" alt="隊伍色塊放大核對圖" style="max-width:720px;width:100%;border-radius:8px;border:1px solid rgba(80,255,160,0.4);" />
           </div>
         </div>
       </div>
@@ -476,7 +497,7 @@ DEBUG_HTML = """<!DOCTYPE html>
   </div>
 
   <!-- TAB: GAME VISUAL ATLAS -->
-  <div class="tab-pane" id="tab-game-atlas">
+  <div class="tab-pane" id="tab-game-atlas" role="tabpanel" aria-labelledby="tabbtn-game-atlas">
     <div class="panel" style="margin-bottom:14px;border-color:rgba(124,111,247,0.45);background:linear-gradient(135deg,rgba(124,111,247,0.12),rgba(18,22,36,0.92));">
       <div class="row" style="justify-content:space-between;align-items:center;">
         <div>
@@ -600,7 +621,7 @@ DEBUG_HTML = """<!DOCTYPE html>
   </div>
 
   <!-- TAB 4: MULTI-GAME GOLDEN SAMPLES & TEACHER FLYWHEEL (STAGE B) -->
-  <div class="tab-pane" id="tab-wow-samples">
+  <div class="tab-pane" id="tab-wow-samples" role="tabpanel" aria-labelledby="tabbtn-wow-samples">
     <div class="panel" style="margin-bottom:14px;border-color:rgba(46,204,113,0.4);background:linear-gradient(135deg,rgba(46,204,113,0.10),rgba(18,22,36,0.92));">
       <div class="row" style="justify-content:space-between;align-items:center;">
         <div>
@@ -662,7 +683,7 @@ DEBUG_HTML = """<!DOCTYPE html>
           <strong style="font-size:14px;">🔬 Teacher 思考深度對比（LOW vs MEDIUM vs HIGH）</strong>
           <span class="meta" id="thinkingCompareMeta" style="margin-left:8px;"></span>
         </div>
-        <button type="button" onclick="document.getElementById('thinkingComparePanel').style.display='none'">✕ 收起</button>
+        <button type="button" data-action="hide-element" data-target-id="thinkingComparePanel">✕ 收起</button>
       </div>
       <div id="thinkingCompareGrid" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;"></div>
     </div>
@@ -684,14 +705,14 @@ DEBUG_HTML = """<!DOCTYPE html>
   </div>
 
   <!-- TAB 5: MANUAL PAGE -->
-  <div class="tab-pane" id="tab-manual">
+  <div class="tab-pane" id="tab-manual" role="tabpanel" aria-labelledby="tabbtn-manual">
     <div class="manual-wrap">
       <div class="panel manual-top">
         <div>
           <strong style="font-size:16px;">📖 Local GPU Vision Workbench 使用手冊</strong>
           <div class="meta" style="margin-top:3px;">系統流程、冷卻參數、設定優先序、狀態標籤與常見問題排錯</div>
         </div>
-        <input type="text" id="manualSearchInput" placeholder="🔎 搜尋關鍵字（例如：video、ai_quiet、Atlas、優先序）" style="min-width:290px;max-width:100%;" oninput="filterManualSections()" />
+        <input type="text" id="manualSearchInput" aria-label="搜尋使用手冊關鍵字" placeholder="🔎 搜尋關鍵字（例如：video、ai_quiet、Atlas、優先序）" style="min-width:290px;max-width:100%;" />
       </div>
 
       <div class="manual-nav">
@@ -705,7 +726,7 @@ DEBUG_HTML = """<!DOCTYPE html>
       </div>
 
       <section class="manual-sec" id="manual-arch">
-        <h3><span>1. 系統總覽與資料流</span><button type="button" onclick="switchDebugTab('logs')">查看觀察日誌 →</button></h3>
+        <h3><span>1. 系統總覽與資料流</span><button type="button" data-action="switch-tab" data-tab-target="logs">查看觀察日誌 →</button></h3>
         <p>主動畫面陪伴採用「本機視覺感測＋雲端／本機反應判斷」雙層架構，所有原始截圖僅保留於本機記憶體，不會上傳雲端：</p>
         <div class="manual-flow">
           <span class="m-node">1. DXGI 隨選擷取</span><span class="m-arrow">→</span>
@@ -728,33 +749,33 @@ DEBUG_HTML = """<!DOCTYPE html>
           <div class="manual-mini">
             <strong>📋 觀察日誌</strong>
             <p>檢視最近 40 筆主動／手動分析紀錄及 60 筆 Stage 1 快篩紀錄；上方快捷列可即時檢視冷卻與暫停／試跑；每筆可送交 Teacher 標註或修正為 WoW 範例。</p>
-            <button type="button" onclick="switchDebugTab('logs')">前往</button>
+            <button type="button" data-action="switch-tab" data-tab-target="logs">前往</button>
           </div>
           <div class="manual-mini">
             <strong>⚙️ 監測與冷卻</strong>
             <p>集中管理分析模式、解析度、快捷預設、遊戲全局冷卻、影片／非遊戲防洗版冷卻、OCR 快速通道與 WoW 死亡／OT 警報門檻；修改後即時寫入並熱生效。</p>
-            <button type="button" onclick="switchDebugTab('stream')">前往</button>
+            <button type="button" data-action="switch-tab" data-tab-target="stream">前往</button>
           </div>
           <div class="manual-mini">
             <strong>🎮 遊戲圖鑑 (Atlas)</strong>
             <p>以本機 DINOv2 / OpenCV 特徵辨識《異環》等遊戲角色、隊伍與物件，支援 ROI 標定、參考圖管理、知識卡編輯及背景自動學習審核。</p>
-            <button type="button" onclick="switchDebugTab('game-atlas')">前往</button>
+            <button type="button" data-action="switch-tab" data-tab-target="game-atlas">前往</button>
           </div>
           <div class="manual-mini">
             <strong>🔌 WoW Bridge & ROI</strong>
             <p>驗證 <code>GeminiPetBridge</code> 左上角像素遙測，管理玩家角色名單（區分自己 vs 隊友／Boss），以及標定 Details / 警報區域 4K 合成框線。</p>
-            <button type="button" onclick="switchDebugTab('wow-cal')">前往</button>
+            <button type="button" data-action="switch-tab" data-tab-target="wow-cal">前往</button>
           </div>
           <div class="manual-mini">
             <strong>📚 範例庫與飛輪</strong>
             <p>管理多遊戲標準範例、待審核 Teacher 草稿、動態 Few-Shot 注入與 LoRA JSONL 訓練資料進度，並支援 LOW / MEDIUM / HIGH 思考深度對比。</p>
-            <button type="button" onclick="switchDebugTab('wow-samples')">前往</button>
+            <button type="button" data-action="switch-tab" data-tab-target="wow-samples">前往</button>
           </div>
         </div>
       </section>
 
       <section class="manual-sec" id="manual-cooldowns">
-        <h3><span>3. 冷卻與防重機制詳解</span><button type="button" onclick="switchDebugTab('stream')">調整冷卻 →</button></h3>
+        <h3><span>3. 冷卻與防重機制詳解</span><button type="button" data-action="switch-tab" data-tab-target="stream">調整冷卻 →</button></h3>
         <table class="manual-tbl">
           <thead>
             <tr><th>參數鍵名</th><th>預設／範圍</th><th>設為 0 的含義</th><th>實際行為說明</th></tr>
@@ -832,16 +853,69 @@ DEBUG_HTML = """<!DOCTYPE html>
     </div>
   </div>
 
+  <!-- TOAST STACK -->
+  <div id="toastStack" class="toast-stack" aria-label="系統通知"></div>
+
+  <!-- TEACHER HINT MODAL -->
+  <div class="modal-bg" id="teacherHintModal" role="dialog" aria-modal="true" aria-labelledby="teacherHintModalTitle">
+    <div class="modal modal-sm">
+      <div class="row" style="justify-content:space-between;margin-bottom:10px;">
+        <strong id="teacherHintModalTitle" style="font-size:15px;">🤖 Teacher 人工補充提示</strong>
+        <button id="closeTeacherHintBtn" type="button" aria-label="關閉視窗">✕ 關閉</button>
+      </div>
+      <form id="teacherHintForm">
+        <p id="teacherHintModalDesc" class="meta" style="margin:0 0 8px;line-height:1.5;color:#cbd6ee;"></p>
+        <div class="field">
+          <label for="teacherHintInput">人工補充提示（選填）</label>
+          <textarea id="teacherHintInput" rows="3" placeholder="例如：目前操作角色為殘虹，正於幻境戰鬥中"></textarea>
+        </div>
+        <div class="row" style="justify-content:flex-end;margin-top:10px;">
+          <button id="cancelTeacherHintBtn" type="button">取消</button>
+          <button class="primary" type="submit">送交 Teacher</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- NEW GAME MODAL -->
+  <div class="modal-bg" id="newGameModal" role="dialog" aria-modal="true" aria-labelledby="newGameModalTitle">
+    <div class="modal modal-sm">
+      <div class="row" style="justify-content:space-between;margin-bottom:10px;">
+        <strong id="newGameModalTitle" style="font-size:15px;">➕ 新增遊戲設定檔</strong>
+        <button id="closeNewGameBtn" type="button" aria-label="關閉視窗">✕ 關閉</button>
+      </div>
+      <form id="newGameForm" novalidate>
+        <div class="field">
+          <label for="ngNameInput">遊戲名稱 *</label>
+          <input type="text" id="ngNameInput" placeholder="例如：鳴潮 / 絕區零 / 原神" required />
+        </div>
+        <div class="field">
+          <label for="ngIdInput">簡短英文代碼 *</label>
+          <input type="text" id="ngIdInput" placeholder="例如：wuwa / zzz / genshin" required />
+        </div>
+        <div class="field">
+          <label for="ngProcInput">遊戲執行檔名稱（選填，多筆可用逗號分隔）</label>
+          <input type="text" id="ngProcInput" placeholder="例如：Client-Win64-Shipping.exe" />
+        </div>
+        <div id="ngErrorMsg" class="modal-err" role="alert" aria-live="assertive"></div>
+        <div class="row" style="justify-content:flex-end;margin-top:10px;">
+          <button id="cancelNewGameBtn" type="button">取消</button>
+          <button class="primary" type="submit">建立遊戲設定檔</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- CORRECTION MODAL -->
-  <div class="modal-bg" id="correctModal">
+  <div class="modal-bg" id="correctModal" role="dialog" aria-modal="true" aria-labelledby="correctModalTitle">
     <div class="modal">
       <div class="row" style="justify-content:space-between;margin-bottom:10px;">
-        <strong style="font-size:15px;">✏️ 修正 WoW 畫面判讀 → 存為標準範例</strong>
+        <strong id="correctModalTitle" style="font-size:15px;">✏️ 修正 WoW 畫面判讀 → 存為標準範例</strong>
         <button id="closeModalBtn" type="button">✕ 關閉</button>
       </div>
       <div class="modal-grid">
         <div>
-          <img id="modalFrameImg" alt="WoW frame" />
+          <img id="modalFrameImg" alt="待修正的 WoW 畫面截圖" />
           <div class="meta" id="modalFrameMeta" style="margin-top:6px;"></div>
         </div>
         <div>
@@ -995,15 +1069,110 @@ DEBUG_HTML = """<!DOCTYPE html>
     let dragStart = null;
     let dragCurrent = null;
     let modalFrameId = '';
+    let atlasEntriesById = new Map();
+    let atlasCacheVer = 1;
+    let latestPreviewVer = 1;
+    let lastPreviewLogKey = '';
+    let lastScoutImgKey = '';
+    const openModalStack = [];
+    let teacherHintResolve = null;
 
     function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }
 
+    function showToast(message, level = 'info') {
+      const stack = document.getElementById('toastStack');
+      if (!stack) return;
+      const el = document.createElement('div');
+      el.className = 'toast-item ' + (level === 'error' ? 'error' : (level === 'ok' ? 'ok' : 'info'));
+      el.setAttribute('role', level === 'error' ? 'alert' : 'status');
+      el.setAttribute('aria-live', level === 'error' ? 'assertive' : 'polite');
+      const txt = document.createElement('span');
+      txt.textContent = String(message || '');
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'toast-close';
+      closeBtn.setAttribute('aria-label', '關閉通知');
+      closeBtn.textContent = '×';
+      let timer = null;
+      const remove = () => {
+        if (timer) { clearTimeout(timer); timer = null; }
+        el.remove();
+      };
+      closeBtn.addEventListener('click', remove);
+      el.appendChild(txt);
+      el.appendChild(closeBtn);
+      stack.appendChild(el);
+      timer = setTimeout(remove, level === 'error' ? 6000 : 4000);
+    }
+
+    function openModal(modalEl, focusEl) {
+      if (!modalEl) return;
+      const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      modalEl.classList.add('open');
+      openModalStack.push({ modalEl, prev });
+      if (focusEl && typeof focusEl.focus === 'function') {
+        setTimeout(() => focusEl.focus(), 0);
+      }
+    }
+
+    function closeModal(modalEl) {
+      if (!modalEl) return;
+      modalEl.classList.remove('open');
+      for (let i = openModalStack.length - 1; i >= 0; i--) {
+        if (openModalStack[i].modalEl === modalEl) {
+          const entry = openModalStack.splice(i, 1)[0];
+          if (entry.prev && document.body.contains(entry.prev)) {
+            entry.prev.focus();
+          }
+          break;
+        }
+      }
+    }
+
+    function cancelTeacherHintModal() {
+      const resolver = teacherHintResolve;
+      teacherHintResolve = null;
+      closeModal(document.getElementById('teacherHintModal'));
+      if (resolver) resolver(null);
+    }
+
+    function openTeacherHintModal({ title, desc, placeholder }) {
+      const modal = document.getElementById('teacherHintModal');
+      const titleEl = document.getElementById('teacherHintModalTitle');
+      const descEl = document.getElementById('teacherHintModalDesc');
+      const inputEl = document.getElementById('teacherHintInput');
+      if (teacherHintResolve) cancelTeacherHintModal();
+      titleEl.textContent = title || '🤖 Teacher 人工補充提示';
+      descEl.textContent = desc || '';
+      inputEl.value = '';
+      inputEl.placeholder = placeholder || '例如：目前操作角色為殘虹，正於幻境戰鬥中';
+      openModal(modal, inputEl);
+      return new Promise(resolve => {
+        teacherHintResolve = resolve;
+      });
+    }
+
+    function getActiveTab() {
+      const pane = document.querySelector('.tab-pane.active');
+      return pane ? pane.id.replace(/^tab-/, '') : 'logs';
+    }
+
     function switchDebugTab(tabName, scrollId) {
-      document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tabName));
+      document.querySelectorAll('.tab-btn').forEach(b => {
+        const isActive = b.dataset.tab === tabName;
+        b.classList.toggle('active', isActive);
+        b.setAttribute('aria-selected', isActive ? 'true' : 'false');
+        b.setAttribute('tabindex', isActive ? '0' : '-1');
+      });
       document.querySelectorAll('.tab-pane').forEach(p => p.classList.toggle('active', p.id === 'tab-' + tabName));
+      if (tabName === 'logs') loadLogs();
       if (tabName === 'stream') loadStreamStatus(true);
       if (tabName === 'game-atlas') loadAtlasProfiles();
-      if (tabName === 'wow-cal') loadWowProfile();
+      if (tabName === 'wow-cal') {
+        loadWowProfile();
+        const bChk = document.getElementById('bridgeAutoChk');
+        if (bChk && bChk.checked) fetchBridgeTelemetry(false);
+      }
       if (tabName === 'wow-samples') loadSamples();
       if (scrollId) {
         setTimeout(() => {
@@ -1130,14 +1299,39 @@ DEBUG_HTML = """<!DOCTYPE html>
       }
     };
 
-    // Tabs
-    document.querySelectorAll('.tab-btn').forEach(btn => {
+    // Tabs + keyboard navigation (ArrowLeft / ArrowRight / Home / End)
+    const tabButtons = Array.from(document.querySelectorAll('.tab-btn'));
+    tabButtons.forEach(btn => {
       btn.onclick = () => switchDebugTab(btn.dataset.tab);
     });
+    const tabListEl = document.querySelector('.tabs[role="tablist"]');
+    if (tabListEl) {
+      tabListEl.addEventListener('keydown', e => {
+        const idx = tabButtons.indexOf(document.activeElement);
+        if (idx === -1) return;
+        let nextIdx = -1;
+        if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabButtons.length;
+        else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabButtons.length) % tabButtons.length;
+        else if (e.key === 'Home') nextIdx = 0;
+        else if (e.key === 'End') nextIdx = tabButtons.length - 1;
+        if (nextIdx >= 0) {
+          e.preventDefault();
+          const target = tabButtons[nextIdx];
+          target.focus();
+          switchDebugTab(target.dataset.tab);
+        }
+      });
+    }
+
+    const manualSearchEl = document.getElementById('manualSearchInput');
+    if (manualSearchEl) manualSearchEl.addEventListener('input', filterManualSections);
 
     previewChk.onchange = () => {
       previewBox.style.display = previewChk.checked ? 'block' : 'none';
-      if (previewChk.checked) previewImg.src = '/v1/vision/latest-frame?t=' + Date.now();
+      if (previewChk.checked) {
+        latestPreviewVer += 1;
+        previewImg.src = '/v1/vision/latest-frame?v=' + latestPreviewVer;
+      }
     };
 
     document.querySelectorAll('#logFilterBar .filter-btn').forEach(btn => {
@@ -1273,10 +1467,10 @@ DEBUG_HTML = """<!DOCTYPE html>
           ? `<div class="ev" style="border-left-color:#4bd7f5;background:rgba(75,215,245,0.08);color:#b7ecff;">🔤 4K OCR (${esc(ocrMsVal)}ms)：${ocrEntries.map(([k, v]) => `[${esc(k)}] ${esc(v)}`).join(' ｜ ')}</div>`
           : '';
         const teacherBtn = it.frame_id
-          ? `<button type="button" onclick="sendFrameToTeacher(${origIdx})" style="font-size:11px;padding:3px 8px;" title="把此幀送交雲端 Gemini 4 Teacher 標註並加入 Stage B 訓練集">🤖 Teacher 標註</button>`
+          ? `<button type="button" data-action="send-frame-teacher" data-idx="${origIdx}" style="font-size:11px;padding:3px 8px;" title="把此幀送交雲端 Gemini 4 Teacher 標註並加入 Stage B 訓練集">🤖 Teacher 標註</button>`
           : '';
         const correctBtn = it.frame_id
-          ? `<div class="row" style="margin-left:auto;gap:6px;">${teacherBtn}${it.wow_state ? `<button type="button" onclick="openCorrectModal(${origIdx})">✏️ 修正 WoW 範例</button>` : ''}</div>`
+          ? `<div class="row" style="margin-left:auto;gap:6px;">${teacherBtn}${it.wow_state ? `<button type="button" data-action="open-correct-modal" data-idx="${origIdx}">✏️ 修正 WoW 範例</button>` : ''}</div>`
           : '';
         const scoutBadge = it.kind === 'proactive' && it.scout_event
           ? `<span class="badge b-trigger">⚡ 由 STREAM 觸發: ${esc(it.scout_event)} (${esc(it.scout_ms || 0)}ms · ${esc(it.scout_mode || '')})</span>`
@@ -1332,7 +1526,6 @@ DEBUG_HTML = """<!DOCTYPE html>
         const lg = await lgRes.json();
         renderHeaderPills(st);
         statusLine.textContent = `後端: ${st.captureBackend} | 裁切: ${st.cropMode} | 圖鑑引擎: ${st.atlasBackend || 'cv'}`;
-        if (previewChk.checked) previewImg.src = '/v1/vision/latest-frame?t=' + Date.now();
         if (document.getElementById('tab-stream').classList.contains('active') || document.getElementById('tab-logs').classList.contains('active')) {
           loadStreamStatus(false);
         }
@@ -1343,6 +1536,14 @@ DEBUG_HTML = """<!DOCTYPE html>
           loadSamples(false);
         }
         latestLogs = lg.logs || [];
+        if (previewChk.checked) {
+          const curPreviewKey = latestLogs.length ? String(latestLogs[0].frame_id || latestLogs[0].ts || '') : '';
+          if (curPreviewKey && curPreviewKey !== lastPreviewLogKey) {
+            lastPreviewLogKey = curPreviewKey;
+            latestPreviewVer += 1;
+            previewImg.src = '/v1/vision/latest-frame?v=' + latestPreviewVer;
+          }
+        }
         const c = lg.counts || {};
         document.getElementById('cntAll').textContent = `(${c.all ?? latestLogs.length})`;
         document.getElementById('cntProactive').textContent = `(${c.proactive ?? 0})`;
@@ -1448,7 +1649,11 @@ DEBUG_HTML = """<!DOCTYPE html>
         const box = document.getElementById('streamLastScoutBox');
         if (last) {
           box.textContent = `[${last.ts}] (${last.mode} · ${last.resolution}) → trigger=${last.trigger ? 'TRUE ⚡' : 'false'} | event=${last.event_type} | 原因：${last.reason || '(無)'}`;
-          document.getElementById('streamScoutPreviewImg').src = '/v1/vision/stream/last-scout?t=' + Date.now();
+          const scoutKey = `${last.ts || ''}_${last.mode || ''}_${last.resolution || ''}_${last.event_type || ''}`;
+          if (scoutKey !== lastScoutImgKey) {
+            lastScoutImgKey = scoutKey;
+            document.getElementById('streamScoutPreviewImg').src = '/v1/vision/stream/last-scout?v=' + encodeURIComponent(scoutKey);
+          }
         } else if (stats.last_error) {
           box.textContent = '⚠️ 最近錯誤：' + stats.last_error;
         }
@@ -1588,7 +1793,7 @@ DEBUG_HTML = """<!DOCTYPE html>
       }
       el.innerHTML = chars.map((c, idx) => `<div class="char-row">
         <span><strong>${esc(c.name)}</strong> ${c.class ? '(' + esc(c.class) + (c.role ? '/' + esc(c.role) : '') + ')' : ''} <span class="badge b-quiet">${esc(c.version || 'all')}</span></span>
-        <button type="button" class="danger" style="padding:2px 7px;" onclick="removeChar(${idx})">✕</button>
+        <button type="button" class="danger" style="padding:2px 7px;" data-action="remove-char" data-idx="${idx}" aria-label="移除角色 ${esc(c.name)}">✕</button>
       </div>`).join('');
     }
     window.removeChar = (idx) => { wowProfile.characters.splice(idx, 1); renderCharList(); };
@@ -1603,7 +1808,7 @@ DEBUG_HTML = """<!DOCTYPE html>
         const coordTxt = box ? `[${box.join(', ')}]` : '(未設定)';
         return `<div class="roi-item">
           <span><strong style="color:${info.color};">[${slot}]</strong> ${coordTxt}</span>
-          ${box ? `<button type="button" style="padding:2px 7px;" onclick="clearSingleRoi('${slot}')">清除</button>` : ''}
+          ${box ? `<button type="button" style="padding:2px 7px;" data-action="clear-single-roi" data-slot="${esc(slot)}">清除</button>` : ''}
         </div>`;
       }).join('');
     }
@@ -1703,7 +1908,7 @@ DEBUG_HTML = """<!DOCTYPE html>
         roiCanvas.height = Math.round(img.naturalHeight * scale);
         drawCanvas();
       };
-      img.src = '/v1/vision/frame/' + encodeURIComponent(frameId) + '?raw=1&t=' + Date.now();
+      img.src = '/v1/vision/frame/' + encodeURIComponent(frameId) + '?raw=1&v=' + encodeURIComponent(frameId);
     }
 
     async function loadWowProfile() {
@@ -1896,7 +2101,7 @@ DEBUG_HTML = """<!DOCTYPE html>
       const ws = it.wow_state || {};
       const ps = ws.player_self || {};
       const te = ws.target_entity || {};
-      document.getElementById('modalFrameImg').src = '/v1/vision/frame/' + encodeURIComponent(it.frame_id) + '?t=' + Date.now();
+      document.getElementById('modalFrameImg').src = '/v1/vision/frame/' + encodeURIComponent(it.frame_id) + '?v=' + encodeURIComponent(it.frame_id);
       document.getElementById('modalFrameMeta').textContent = `Frame ID: ${it.frame_id} | App: ${it.app_title || ''}`;
       document.getElementById('mWowVer').value = it.wow_version === 'retail' ? 'retail' : 'forever';
       document.getElementById('mSceneMode').value = ws.scene_mode || 'combat';
@@ -1914,9 +2119,9 @@ DEBUG_HTML = """<!DOCTYPE html>
       document.getElementById('mSummary').value = ws.summary || it.summary || '';
       document.getElementById('mPinned').checked = true;
       document.getElementById('modalSaveMsg').textContent = '';
-      correctModal.classList.add('open');
+      openModal(correctModal, document.getElementById('closeModalBtn'));
     };
-    document.getElementById('closeModalBtn').onclick = () => correctModal.classList.remove('open');
+    document.getElementById('closeModalBtn').onclick = () => closeModal(correctModal);
 
     document.getElementById('saveSampleBtn').onclick = async () => {
       if (!modalFrameId) return;
@@ -1954,7 +2159,7 @@ DEBUG_HTML = """<!DOCTYPE html>
       const data = await res.json();
       if (data.ok) {
         msg.textContent = '✅ 已存入標準範例庫並同步更新 LoRA JSONL！';
-        setTimeout(() => { correctModal.classList.remove('open'); loadSamples(); }, 650);
+        setTimeout(() => { closeModal(correctModal); loadSamples(); }, 650);
       } else {
         msg.textContent = '⚠️ 儲存失敗：' + (data.error || 'unknown');
       }
@@ -1963,10 +2168,11 @@ DEBUG_HTML = """<!DOCTYPE html>
     window.sendFrameToTeacher = async (idx) => {
       const it = latestLogs[idx];
       if (!it || !it.frame_id) return;
-      const manualHint = window.prompt(
-        '可選填「人工補充提示」提供予 Teacher（例如：目前操作角色為殘虹，正於幻境戰鬥中；留空可直接送出）：',
-        ''
-      );
+      const manualHint = await openTeacherHintModal({
+        title: '🤖 送交 Gemini 4 Teacher 標註',
+        desc: '可選填「人工補充提示」提供予 Teacher（例如：目前操作角色為殘虹，正於幻境戰鬥中；留空可直接送出）。',
+        placeholder: '人工補充提示（可留空）',
+      });
       if (manualHint === null) return;
       const gid = it.wow_version
         ? ('wow-' + it.wow_version)
@@ -1988,17 +2194,18 @@ DEBUG_HTML = """<!DOCTYPE html>
       });
       const data = await res.json();
       if (data.ok) {
-        alert('✅ 已排入雲端 Gemini 4 Teacher 標註！完成後將自動入庫或顯示於「📚 多遊戲範例庫」分頁。');
+        showToast('✅ 已排入雲端 Gemini 4 Teacher 標註！完成後將自動入庫或顯示於「📚 範例庫與飛輪」分頁。', 'ok');
       } else {
-        alert('⚠️ 排入失敗：' + (data.error || 'unknown'));
+        showToast('⚠️ 排入失敗：' + (data.error || 'unknown'), 'error');
       }
     };
 
     window.relabelWithTeacher = async (targetId, isDraft) => {
-      const manualHint = window.prompt(
-        '請輸入「人工補充提示」後交由 Teacher 重新標註（例如：目前操作角色為殘虹，處於戰鬥中而非待機）：',
-        ''
-      );
+      const manualHint = await openTeacherHintModal({
+        title: '🤖 Teacher 人工補充重標',
+        desc: '請輸入「人工補充提示」後交由 Teacher 重新標註（例如：目前操作角色為殘虹，處於戰鬥中而非待機）。',
+        placeholder: '輸入人工補充提示（可留空）',
+      });
       if (manualHint === null) return;
       const res = await fetch('/v1/vision/samples/relabel', {
         method: 'POST',
@@ -2012,10 +2219,12 @@ DEBUG_HTML = """<!DOCTYPE html>
       const data = await res.json();
       if (data.ok) {
         const msg = document.getElementById('flywheelMsg');
-        if (msg) msg.textContent = '🔁 已排入 Teacher 人工補充重標（' + (data.thinking_level || 'MEDIUM') + '），完成後會自動更新！';
+        const okTxt = '🔁 已排入 Teacher 人工補充重標（' + (data.thinking_level || 'MEDIUM') + '），完成後會自動更新！';
+        if (msg) msg.textContent = okTxt;
+        showToast(okTxt, 'ok');
         loadSamples(false);
       } else {
-        alert('⚠️ 排入重標失敗：' + (data.error || 'unknown'));
+        showToast('⚠️ 排入重標失敗：' + (data.error || 'unknown'), 'error');
       }
     };
 
@@ -2091,14 +2300,14 @@ DEBUG_HTML = """<!DOCTYPE html>
                   <span class="badge b-trigger">${esc(d.scene_type)} · ${confPct}%</span>
                 </div>
                 <div class="row" style="margin:0;">
-                  <button type="button" onclick="relabelWithTeacher('${esc(d.id)}', true)" title="輸入人工補充提示，交由 Teacher 重新標註此草稿">🤖 補充重標</button>
-                  <button type="button" class="primary" onclick="approveDraftSample('${esc(d.id)}')">✅ 確認入庫</button>
-                  <button type="button" class="danger" onclick="dismissDraftSample('${esc(d.id)}')">✕</button>
+                  <button type="button" data-action="relabel-teacher" data-id="${esc(d.id)}" data-is-draft="true" title="輸入人工補充提示，交由 Teacher 重新標註此草稿">🤖 補充重標</button>
+                  <button type="button" class="primary" data-action="approve-draft-sample" data-id="${esc(d.id)}">✅ 確認入庫</button>
+                  <button type="button" class="danger" data-action="dismiss-draft-sample" data-id="${esc(d.id)}" aria-label="捨棄此草稿">✕</button>
                 </div>
               </div>
-              <img src="/v1/vision/samples/draft-image/${encodeURIComponent(d.id)}?v=${ver}" alt="draft" />
+              <img src="/v1/vision/samples/draft-image/${encodeURIComponent(d.id)}?v=${ver}" alt="${esc((d.game_name || d.game_id || '遊戲') + ' 草稿截圖')}" />
               ${d.correction_note ? `<div class="meta" style="color:#ffd479;">💡 Teacher 修正重點：${esc(d.correction_note)}</div>` : ''}
-              <textarea id="draftSum_${esc(d.id)}" rows="2" style="width:100%;background:#0b0e19;color:#eef2ff;border:1px solid #2b3452;border-radius:6px;padding:6px;font-size:12px;">${esc(gt.summary || '')}</textarea>
+              <textarea id="draftSum_${esc(d.id)}" aria-label="${esc((d.game_name || d.game_id || '草稿') + ' 摘要')}" rows="2" style="width:100%;background:#0b0e19;color:#eef2ff;border:1px solid #2b3452;border-radius:6px;padding:6px;font-size:12px;">${esc(gt.summary || '')}</textarea>
               <pre class="sample-json" style="max-height:110px;">${esc(JSON.stringify(gt, null, 2))}</pre>
             </div>`;
           }).join('');
@@ -2126,13 +2335,13 @@ DEBUG_HTML = """<!DOCTYPE html>
             <span class="meta">${esc(s.ts)}</span>
           </div>
           <div class="row" style="margin:0;">
-            <button type="button" onclick="relabelWithTeacher('${esc(s.id)}', false)" title="輸入人工補充提示，交由 Teacher 重新標註並覆寫此範例">🤖 補充重標</button>
-            <button type="button" onclick="compareThinkingSample('${esc(s.id)}')" title="以同一張圖片比較 LOW / MEDIUM / HIGH 思考深度的標註品質與速度">🔬 對比思考</button>
-            <button type="button" onclick="togglePinSample('${esc(s.id)}', ${s.pinned ? 'false' : 'true'})">${s.pinned ? '取消釘選' : '📌 釘選'}</button>
-            <button type="button" class="danger" onclick="deleteSample('${esc(s.id)}')">🗑️</button>
+            <button type="button" data-action="relabel-teacher" data-id="${esc(s.id)}" data-is-draft="false" title="輸入人工補充提示，交由 Teacher 重新標註並覆寫此範例">🤖 補充重標</button>
+            <button type="button" data-action="compare-thinking-sample" data-id="${esc(s.id)}" title="以同一張圖片比較 LOW / MEDIUM / HIGH 思考深度的標註品質與速度">🔬 對比思考</button>
+            <button type="button" data-action="toggle-pin-sample" data-id="${esc(s.id)}" data-pinned="${s.pinned ? 'false' : 'true'}">${s.pinned ? '取消釘選' : '📌 釘選'}</button>
+            <button type="button" class="danger" data-action="delete-sample" data-id="${esc(s.id)}" aria-label="刪除此範例">🗑️</button>
           </div>
         </div>
-        <img src="/v1/vision/samples/image/${encodeURIComponent(s.id)}?v=${encodeURIComponent(s.ts || s.id)}" alt="sample" />
+        <img src="/v1/vision/samples/image/${encodeURIComponent(s.id)}?v=${encodeURIComponent(s.ts || s.id)}" alt="${esc((s.game_name || s.game_id || '遊戲') + ' 範例截圖')}" />
         ${s.note ? `<div class="meta" style="color:#9de8ff;">📝 ${esc(s.note)}</div>` : ''}
         <pre class="sample-json">${esc(JSON.stringify(s.ground_truth, null, 2))}</pre>
       </div>`).join('');
@@ -2199,7 +2408,7 @@ DEBUG_HTML = """<!DOCTYPE html>
       document.getElementById('thinkingComparePanel').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       if (comparePollTimer) clearInterval(comparePollTimer);
       comparePollTimer = setInterval(async () => {
-        if (!activeCompareId) return;
+        if (document.hidden || !activeCompareId) return;
         const sr = await fetch('/v1/vision/samples/compare-status?compare_id=' + encodeURIComponent(activeCompareId));
         const sd = await sr.json();
         if (sd && sd.ok && sd.session) renderCompareSession(sd.session);
@@ -2366,6 +2575,10 @@ DEBUG_HTML = """<!DOCTYPE html>
       lastDraftsRenderSig = '';
       lastSamplesRenderSig = '';
       lastAtlasCandsRenderSig = '';
+      lastPreviewLogKey = '';
+      latestPreviewVer += 1;
+      atlasCacheVer += 1;
+      if (previewChk.checked) previewImg.src = '/v1/vision/latest-frame?v=' + latestPreviewVer;
       loadLogs();
     };
     document.getElementById('clearBtn').onclick = async () => { await fetch('/v1/vision/logs/clear', { method: 'POST' }); lastLogsRenderSig = ''; loadLogs(); };
@@ -2615,7 +2828,7 @@ DEBUG_HTML = """<!DOCTYPE html>
             pList.innerHTML = cands.map(c => {
               const pct = Math.round((c.confidence || 0) * 100);
               const imgHtml = c.image
-                ? `<img src="/v1/vision/atlas/pending-image/${encodeURIComponent(gameId)}/${encodeURIComponent(c.image)}?v=${encodeURIComponent(c.created_at || c.id)}" style="width:52px;height:52px;object-fit:cover;border-radius:6px;border:1px solid #48547a;" />`
+                ? `<img src="/v1/vision/atlas/pending-image/${encodeURIComponent(gameId)}/${encodeURIComponent(c.image)}?v=${encodeURIComponent(c.created_at || c.id)}" alt="${esc(c.name || '待確認候選角色截圖')}" style="width:52px;height:52px;object-fit:cover;border-radius:6px;border:1px solid #48547a;" />`
                 : '';
               return `<div class="card" style="padding:8px;border-color:#6b5c2c;background:rgba(245,196,81,0.06);">
                 <div class="row" style="align-items:flex-start;gap:10px;">
@@ -2624,13 +2837,13 @@ DEBUG_HTML = """<!DOCTYPE html>
                     <div class="row" style="justify-content:space-between;">
                       <strong>[${esc(c.slot)}] ${esc(c.name)} <span class="badge b-trigger" style="margin-left:4px;">${pct}%</span></strong>
                       <div class="row">
-                        <button type="button" class="primary" style="font-size:11px;padding:3px 8px;" onclick="approveAtlasCand('${esc(gameId)}','${esc(c.id)}')">✅ 確認入庫</button>
-                        <button type="button" class="danger" style="font-size:11px;padding:3px 7px;" onclick="dismissAtlasCand('${esc(gameId)}','${esc(c.id)}')">✕</button>
+                        <button type="button" class="primary" style="font-size:11px;padding:3px 8px;" data-action="approve-atlas-cand" data-game-id="${esc(gameId)}" data-id="${esc(c.id)}">✅ 確認入庫</button>
+                        <button type="button" class="danger" style="font-size:11px;padding:3px 7px;" data-action="dismiss-atlas-cand" data-game-id="${esc(gameId)}" data-id="${esc(c.id)}" aria-label="捨棄候選項目 ${esc(c.name || '')}">✕</button>
                       </div>
                     </div>
                     <div class="field-row" style="margin-top:5px;grid-template-columns:0.8fr 1.4fr;">
-                      <input type="text" id="candName_${esc(c.id)}" value="${esc(c.name)}" placeholder="名稱" style="font-size:11.5px;padding:4px 6px;" />
-                      <input type="text" id="candLore_${esc(c.id)}" value="${esc(c.lore || '')}" placeholder="知識卡" style="font-size:11.5px;padding:4px 6px;" />
+                      <input type="text" id="candName_${esc(c.id)}" aria-label="${esc((c.name || '候選') + ' 名稱')}" value="${esc(c.name)}" placeholder="名稱" style="font-size:11.5px;padding:4px 6px;" />
+                      <input type="text" id="candLore_${esc(c.id)}" aria-label="${esc((c.name || '候選') + ' 知識卡')}" value="${esc(c.lore || '')}" placeholder="知識卡" style="font-size:11.5px;padding:4px 6px;" />
                     </div>
                     ${c.reason ? `<div class="meta" style="margin-top:3px;">依據：${esc(c.reason)}</div>` : ''}
                   </div>
@@ -2663,6 +2876,7 @@ DEBUG_HTML = """<!DOCTYPE html>
           },
         }),
       });
+      atlasCacheVer += 1;
       await loadAtlasProfiles(gameId);
     };
 
@@ -2681,6 +2895,7 @@ DEBUG_HTML = """<!DOCTYPE html>
         const res = await fetch('/v1/vision/atlas/entries?game_id=' + encodeURIComponent(gameId));
         const data = await res.json();
         const list = data.entries || [];
+        atlasEntriesById = new Map(list.map(ent => [String(ent.id), ent]));
         document.getElementById('atlasEntCount').textContent = `(${list.length})`;
         const box = document.getElementById('atlasEntriesList');
         if (!list.length) {
@@ -2692,10 +2907,11 @@ DEBUG_HTML = """<!DOCTYPE html>
           const thumbStyle = isBossThumb
             ? 'width:136px;height:44px;object-fit:contain;background:#0a0d16;border-radius:6px;border:1px solid #4d3640;'
             : 'width:54px;height:54px;object-fit:cover;border-radius:6px;border:1px solid #354166;';
+          const imgVer = encodeURIComponent((ent.created_at || '') + '_' + atlasCacheVer);
           const thumbs = (ent.images || []).map(img => `
             <div style="position:relative;display:inline-block;">
-              <img src="/v1/vision/atlas/image/${encodeURIComponent(gameId)}/${encodeURIComponent(img)}?t=${Date.now()}" style="${thumbStyle}" />
-              <button type="button" title="刪除此參考圖" onclick="deleteAtlasEntity('${esc(gameId)}','${esc(ent.id)}','${esc(img)}')" style="position:absolute;top:-5px;right:-5px;padding:0 4px;font-size:10px;line-height:14px;border-radius:999px;background:#3a1922;border-color:#ff7675;color:#ffd0d0;">×</button>
+              <img src="/v1/vision/atlas/image/${encodeURIComponent(gameId)}/${encodeURIComponent(img)}?v=${imgVer}" alt="${esc((ent.name || '圖鑑項目') + ' 參考圖')}" style="${thumbStyle}" />
+              <button type="button" title="刪除此參考圖" aria-label="刪除 ${esc(ent.name || '圖鑑項目')} 的參考圖" data-action="delete-atlas-entity" data-game-id="${esc(gameId)}" data-id="${esc(ent.id)}" data-image="${esc(img)}" style="position:absolute;top:-5px;right:-5px;padding:0 4px;font-size:10px;line-height:14px;border-radius:999px;background:#3a1922;border-color:#ff7675;color:#ffd0d0;">×</button>
             </div>
           `).join('');
           return `<div class="card" style="padding:10px;">
@@ -2706,8 +2922,8 @@ DEBUG_HTML = """<!DOCTYPE html>
                 ${(ent.aliases || []).length ? `<span class="meta" style="margin-left:6px;">別名：${esc(ent.aliases.join(' / '))}</span>` : ''}
               </div>
               <div class="row">
-                <button type="button" style="font-size:11px;padding:3px 7px;" onclick="prefillAtlasEntity(${esc(JSON.stringify(ent))})">✏️ 編輯 / 加圖</button>
-                <button type="button" class="danger" style="font-size:11px;padding:3px 7px;" onclick="deleteAtlasEntity('${esc(gameId)}','${esc(ent.id)}','')">🗑️</button>
+                <button type="button" style="font-size:11px;padding:3px 7px;" data-action="prefill-atlas-entity" data-id="${esc(ent.id)}">✏️ 編輯 / 加圖</button>
+                <button type="button" class="danger" style="font-size:11px;padding:3px 7px;" data-action="delete-atlas-entity" data-game-id="${esc(gameId)}" data-id="${esc(ent.id)}" data-image="" aria-label="刪除 ${esc(ent.name || '圖鑑項目')}">🗑️</button>
               </div>
             </div>
             ${ent.lore ? `<div class="meta" style="margin-top:4px;color:#cfd9f5;">📖 ${esc(ent.lore)}</div>` : ''}
@@ -2735,6 +2951,7 @@ DEBUG_HTML = """<!DOCTYPE html>
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ game_id: gameId, entity_id: entityId, image_name: imgName || '' }),
       });
+      atlasCacheVer += 1;
       await loadAtlasProfiles(gameId);
     };
 
@@ -2794,7 +3011,7 @@ DEBUG_HTML = """<!DOCTYPE html>
           drawAtlasCanvas();
           updateAtlasCropBoxLabel();
         };
-        img.src = '/v1/vision/frame/' + encodeURIComponent(atlasFrameId) + '?raw=1&t=' + Date.now();
+        img.src = '/v1/vision/frame/' + encodeURIComponent(atlasFrameId) + '?raw=1&v=' + encodeURIComponent(atlasFrameId);
         if (data.atlas_result) {
           renderAtlasTestResult(data.atlas_result);
         }
@@ -2811,31 +3028,170 @@ DEBUG_HTML = """<!DOCTYPE html>
       await loadAtlasCandidates(gid);
     };
 
-    document.getElementById('atlasNewGameBtn').onclick = async () => {
-      const rawName = prompt('請輸入新遊戲名稱（例如：鳴潮 / 絕區零 / 原神）：');
-      if (!rawName || !rawName.trim()) return;
-      const rawId = prompt('請輸入簡短英文代碼（例如：wuwa / zzz / genshin）：', 'game_' + Date.now().toString().slice(-4));
-      if (!rawId || !rawId.trim()) return;
-      const rawProc = prompt('請輸入遊戲執行檔名稱（例如：Client-Win64-Shipping.exe，可稍後修改）：', '');
-      const res = await fetch('/v1/vision/atlas/profile', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          id: rawId.trim(),
-          display_name: rawName.trim(),
-          match_process: rawProc ? rawProc.split(',').map(s => s.trim()).filter(Boolean) : [],
-          match_title: [rawName.trim()],
-          match_threshold: 0.68,
-          enabled: true,
-          rois: {},
-        }),
-      });
-      const data = await res.json();
-      if (data.ok && data.profile) {
-        document.getElementById('atlasProfileMsg').textContent = `✅ 已新增遊戲設定檔：${data.profile.display_name}`;
-        await loadAtlasProfiles(data.profile.id);
-      }
+    const newGameModal = document.getElementById('newGameModal');
+    const teacherHintModal = document.getElementById('teacherHintModal');
+
+    document.getElementById('atlasNewGameBtn').onclick = () => {
+      document.getElementById('ngNameInput').value = '';
+      document.getElementById('ngIdInput').value = 'game_' + Date.now().toString().slice(-4);
+      document.getElementById('ngProcInput').value = '';
+      document.getElementById('ngErrorMsg').textContent = '';
+      openModal(newGameModal, document.getElementById('ngNameInput'));
     };
+
+    document.getElementById('closeNewGameBtn').onclick = () => closeModal(newGameModal);
+    document.getElementById('cancelNewGameBtn').onclick = () => closeModal(newGameModal);
+    document.getElementById('newGameForm').addEventListener('submit', async e => {
+      e.preventDefault();
+      const rawName = document.getElementById('ngNameInput').value.trim();
+      const rawId = document.getElementById('ngIdInput').value.trim();
+      const rawProc = document.getElementById('ngProcInput').value.trim();
+      const errEl = document.getElementById('ngErrorMsg');
+      if (!rawName) {
+        errEl.textContent = '請輸入遊戲名稱。';
+        document.getElementById('ngNameInput').focus();
+        return;
+      }
+      if (!rawId || !/^[a-zA-Z0-9_-]+$/.test(rawId)) {
+        errEl.textContent = '英文代碼僅能包含英文字母、數字、底線或連字號。';
+        document.getElementById('ngIdInput').focus();
+        return;
+      }
+      errEl.textContent = '';
+      try {
+        const res = await fetch('/v1/vision/atlas/profile', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: rawId,
+            display_name: rawName,
+            match_process: rawProc ? rawProc.split(',').map(s => s.trim()).filter(Boolean) : [],
+            match_title: [rawName],
+            match_threshold: 0.68,
+            enabled: true,
+            rois: {},
+          }),
+        });
+        const data = await res.json();
+        if (data.ok && data.profile) {
+          closeModal(newGameModal);
+          const msg = `✅ 已新增遊戲設定檔：${data.profile.display_name}`;
+          document.getElementById('atlasProfileMsg').textContent = msg;
+          showToast(msg, 'ok');
+          await loadAtlasProfiles(data.profile.id);
+        } else {
+          errEl.textContent = '新增失敗：' + ((data && data.error) || 'unknown');
+        }
+      } catch (err) {
+        errEl.textContent = '請求錯誤：' + err;
+      }
+    });
+
+    document.getElementById('closeTeacherHintBtn').onclick = cancelTeacherHintModal;
+    document.getElementById('cancelTeacherHintBtn').onclick = cancelTeacherHintModal;
+    document.getElementById('teacherHintForm').addEventListener('submit', e => {
+      e.preventDefault();
+      const val = document.getElementById('teacherHintInput').value;
+      const resolver = teacherHintResolve;
+      teacherHintResolve = null;
+      closeModal(teacherHintModal);
+      if (resolver) resolver(val);
+    });
+
+    // Global modal backdrop click & Escape close
+    [correctModal, newGameModal, teacherHintModal].forEach(modalEl => {
+      if (!modalEl) return;
+      modalEl.addEventListener('click', e => {
+        if (e.target !== modalEl) return;
+        if (modalEl === teacherHintModal) cancelTeacherHintModal();
+        else closeModal(modalEl);
+      });
+    });
+    document.addEventListener('keydown', e => {
+      if (e.key !== 'Escape') return;
+      if (!openModalStack.length) return;
+      const top = openModalStack[openModalStack.length - 1].modalEl;
+      if (top === teacherHintModal) cancelTeacherHintModal();
+      else closeModal(top);
+    });
+
+    // Delegated click handler for all static & dynamic data-action buttons
+    document.addEventListener('click', e => {
+      const btn = e.target.closest('[data-action]');
+      if (!btn) return;
+      const action = btn.dataset.action;
+      switch (action) {
+        case 'switch-tab':
+          switchDebugTab(btn.dataset.tabTarget || 'logs', btn.dataset.scrollId || '');
+          break;
+        case 'toggle-stream-runtime':
+          toggleStreamRuntimeQuick();
+          break;
+        case 'run-quick-test':
+          runQuickTestOnce();
+          break;
+        case 'apply-stream-preset':
+          applyStreamPreset(btn.dataset.preset || '');
+          break;
+        case 'hide-element': {
+          const target = document.getElementById(btn.dataset.targetId || '');
+          if (target) target.style.display = 'none';
+          break;
+        }
+        case 'send-frame-teacher': {
+          const idx = Number(btn.dataset.idx);
+          if (Number.isInteger(idx) && idx >= 0) sendFrameToTeacher(idx);
+          break;
+        }
+        case 'open-correct-modal': {
+          const idx = Number(btn.dataset.idx);
+          if (Number.isInteger(idx) && idx >= 0) openCorrectModal(idx);
+          break;
+        }
+        case 'remove-char': {
+          const idx = Number(btn.dataset.idx);
+          if (Number.isInteger(idx) && idx >= 0) removeChar(idx);
+          break;
+        }
+        case 'clear-single-roi':
+          if (btn.dataset.slot) clearSingleRoi(btn.dataset.slot);
+          break;
+        case 'relabel-teacher':
+          relabelWithTeacher(btn.dataset.id || '', btn.dataset.isDraft === 'true');
+          break;
+        case 'approve-draft-sample':
+          approveDraftSample(btn.dataset.id || '');
+          break;
+        case 'dismiss-draft-sample':
+          dismissDraftSample(btn.dataset.id || '');
+          break;
+        case 'compare-thinking-sample':
+          compareThinkingSample(btn.dataset.id || '');
+          break;
+        case 'toggle-pin-sample':
+          togglePinSample(btn.dataset.id || '', btn.dataset.pinned === 'true');
+          break;
+        case 'delete-sample':
+          deleteSample(btn.dataset.id || '');
+          break;
+        case 'approve-atlas-cand':
+          approveAtlasCand(btn.dataset.gameId || '', btn.dataset.id || '');
+          break;
+        case 'dismiss-atlas-cand':
+          dismissAtlasCand(btn.dataset.gameId || '', btn.dataset.id || '');
+          break;
+        case 'prefill-atlas-entity': {
+          const ent = atlasEntriesById.get(btn.dataset.id || '');
+          if (ent) prefillAtlasEntity(ent);
+          break;
+        }
+        case 'delete-atlas-entity':
+          deleteAtlasEntity(btn.dataset.gameId || '', btn.dataset.id || '', btn.dataset.image || '');
+          break;
+        default:
+          break;
+      }
+    });
 
     document.getElementById('atlasSaveProfileBtn').onclick = async () => {
       if (!currentAtlasProfile) return;
@@ -2896,7 +3252,10 @@ DEBUG_HTML = """<!DOCTYPE html>
       await loadAtlasCandidates(currentAtlasProfile.id);
       setTimeout(() => loadAtlasProfiles(currentAtlasProfile.id), 6500);
     };
-    document.getElementById('atlasReloadBtn').onclick = () => loadAtlasProfiles(currentAtlasProfile ? currentAtlasProfile.id : '');
+    document.getElementById('atlasReloadBtn').onclick = () => {
+      atlasCacheVer += 1;
+      loadAtlasProfiles(currentAtlasProfile ? currentAtlasProfile.id : '');
+    };
 
     document.getElementById('atlasAddEntBtn').onclick = async () => {
       if (!currentAtlasProfile) return;
@@ -2926,6 +3285,7 @@ DEBUG_HTML = """<!DOCTYPE html>
       });
       const data = await res.json();
       if (data.ok) {
+        atlasCacheVer += 1;
         msg.textContent = `✅ 已存入「${data.entity.name}」（目前共 ${(data.entity.images || []).length} 張參考圖）！`;
         await loadAtlasProfiles(currentAtlasProfile.id);
       } else {
@@ -2952,8 +3312,27 @@ DEBUG_HTML = """<!DOCTYPE html>
     renderSlotButtons();
     renderAtlasSlotButtons();
     loadLogs();
-    setInterval(() => { if (autoChk.checked) loadLogs(); }, 2000);
+
+    function shouldPollLogsTab(tab) {
+      return tab === 'logs' || tab === 'stream' || tab === 'game-atlas' || tab === 'wow-samples';
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) return;
+      const tab = getActiveTab();
+      if (autoChk.checked && shouldPollLogsTab(tab)) loadLogs();
+      if (tab === 'wow-cal') {
+        const bChk = document.getElementById('bridgeAutoChk');
+        if (bChk && bChk.checked) fetchBridgeTelemetry(false);
+      }
+    });
+
     setInterval(() => {
+      if (document.hidden || !autoChk.checked) return;
+      if (shouldPollLogsTab(getActiveTab())) loadLogs();
+    }, 2000);
+    setInterval(() => {
+      if (document.hidden || getActiveTab() !== 'wow-cal') return;
       const bChk = document.getElementById('bridgeAutoChk');
       if (bChk && bChk.checked) fetchBridgeTelemetry(false);
     }, 2000);
