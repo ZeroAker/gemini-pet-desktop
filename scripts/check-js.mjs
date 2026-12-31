@@ -10,6 +10,18 @@ function fail(message) {
   process.exitCode = 1;
 }
 
+function collectDirRecursive(dir, targets) {
+  if (!fs.existsSync(dir)) return;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      collectDirRecursive(fullPath, targets);
+    } else if (entry.isFile() && (entry.name.endsWith('.js') || entry.name.endsWith('.mjs'))) {
+      targets.push(fullPath);
+    }
+  }
+}
+
 function collectFiles() {
   const targets = [];
   for (const entry of fs.readdirSync(ROOT, { withFileTypes: true })) {
@@ -17,6 +29,7 @@ function collectFiles() {
       targets.push(path.join(ROOT, entry.name));
     }
   }
+  collectDirRecursive(path.join(ROOT, 'lib'), targets);
   const scriptsDir = path.join(ROOT, 'scripts');
   if (fs.existsSync(scriptsDir)) {
     for (const entry of fs.readdirSync(scriptsDir, { withFileTypes: true })) {

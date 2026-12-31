@@ -29,6 +29,7 @@
       "gpu-vision-sidecar.js",
       "screen-vision-service.js",
       "local-actions-service.js",
+      "lib/**/*.js",
       "package.json",
       "assets/**/*"
     ],
