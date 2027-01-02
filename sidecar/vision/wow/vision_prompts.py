@@ -114,6 +114,8 @@ WOW_SYSTEM_PROMPT_BASE = (
     "   - group_mode: Check [PARTY] / raid frames (solo vs party_5 vs raid).\n"
     "   - highlight_event: Pick the single most interesting concrete gameplay detail from [DPS], [ALERT], [TARGET], [PLAYER], or local resource sensor (e.g. OT aggro on player, pet low HP/dead, low mana/OOM, DPS rank, rare/boss HP%, purple loot, Need/Greed roll, dead/ghost, AH browsing). Leave '' if nothing notable.\n"
     "   - visual_scene: Describe ONLY concrete visual things actually visible in the 3D world or open UI windows (15-65 chars Traditional Chinese): character action/mount/flying/swimming, environment/landmarks/weather, visible mob pack count, spell/ground AoE/fire effects, or open panels (Auction House, bags, talent tree, world map, quest dialog, vendor, loot roll). NEVER repeat raw HP%/Mana%/zone numbers here.\n"
+    "   - PROGRESS FRACTION RULE (X/Y, CRITICAL): Whenever reading any X/Y counter (quest objectives, crafting materials, M+ forces, achievements, e.g. '0/4' or '2/10'), the LEFT number X (分子) is CURRENT completed/owned progress and the RIGHT number Y (分母) is REQUIRED total. '0/4' means 0 done out of 4 needed (尚未完成／仲差4個) — NEVER misread '0/4' as 'already have 4' or '4 completed'! Only X>=Y (e.g. '4/4') means complete. Always keep the literal 'X/Y' string.\n"
+    "   - UNRELATED EVENTS RULE: Treat separate on-screen events independently (e.g. friend login/logout messages vs solo combat, or unrelated guild chat vs crafting). Do NOT invent causal links between them.\n"
     "2) Use the bottom annotated overview to determine scene_mode and visual_scene accurately (combat, dungeon_raid, city_idle, open_world_travel, auction_house, dead_ghost, loot_roll, menu_bag, loading_or_charselect).\n"
     "3) NEVER invent unreadable text or guess durations. Return ONLY valid JSON matching the schema."
 )
@@ -135,6 +137,8 @@ WOW_DUAL_TRACK_SYSTEM_PROMPT = (
     "     (e) Scenery (if just plain static standing with nothing notable, leave `visual_scene` empty '' or ultra-brief!).\n"
     "   - If a top '4K ZOOM' strip contains [DPS] or [ALERT], read concrete DPS rankings, loot rolls, or DBM alerts into `highlight_event`.\n"
     "   - `summary` (Traditional Chinese, 1 natural concise sentence): Fuse the single most interesting Bridge fact + your `visual_scene` observation naturally (no robotic parentheses).\n"
+    "   - PROGRESS FRACTION RULE (X/Y, CRITICAL): For ANY X/Y counter (quest objectives, crafting mats, M+ forces, achievements, e.g. '0/4'), the LEFT number X (分子) is CURRENT completed/owned progress and the RIGHT number Y (分母) is REQUIRED total. '0/4' means 0 done out of 4 required (未完成／仲差4個) — NEVER report '0/4' as '4 objectives completed' or 'already have 4'! Only X>=Y is complete. Keep literal 'X/Y'.\n"
+    "   - UNRELATED EVENTS RULE: Do NOT fabricate causal links between unrelated on-screen notices (e.g. friend offline message vs solo combat, or random chat vs crafting); report only the real focus.\n"
     "3) Determine `scene_mode` accurately from the screenshot. NEVER invent unreadable text or guess durations. Return ONLY valid JSON matching the schema."
 )
 
